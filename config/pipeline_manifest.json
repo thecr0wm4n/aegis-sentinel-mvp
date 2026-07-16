@@ -1,0 +1,85 @@
+{
+  "manifest_version": "1.0.0",
+  "pipeline_id": "aegis_db2_snowflake_migration_v1",
+  "description": "AEGIS Sentinel ETL pipeline manifest. Compiled from client_mapping_mockup.csv. Defines the three transformation nodes used to migrate DB2 AS/400 account records into the Snowflake target schema.",
+  "compliance_framework": "SOX",
+  "pipeline_nodes": [
+    {
+      "node_id": "transform_types",
+      "node_type": "transformation",
+      "depends_on": [
+        "DB2_CUST_MASTER.CREATION_DT",
+        "DB2_CUST_MASTER.CURR_BAL"
+      ],
+      "target_fields": [
+        "snowflake.creation_date",
+        "snowflake.balance"
+      ],
+      "execution_logic": "df['creation_date'] = pd.to_datetime(df['creation_date'], format='%Y%m%d').dt.strftime('%Y-%m-%d'); df['balance'] = df['CURR_BAL'].apply(lambda x: round(x / 100, 2))",
+      "metadata": {
+        "business_context": {
+          "intent": "Convert legacy formats and cast packed decimal integer cents to float.",
+          "owner_team": "Retail Banking Operations"
+        },
+        "governance_tags": {
+          "data_sensitivity": "HIGH",
+          "regulatory_scope": "SOX_COMPLIANT"
+        },
+        "routing_tripwires": {
+          "escalate_if_null": true,
+          "unrecognized_value_action": "FAIL"
+        }
+      }
+    },
+    {
+      "node_id": "apply_monthly_fees",
+      "node_type": "transformation",
+      "depends_on": [
+        "transform_types.output_balance"
+      ],
+      "target_fields": [
+        "snowflake.final_balance"
+      ],
+      "execution_logic": "MONTHLY_FEE = 12.00; df['balance'] = (df['balance'] - MONTHLY_FEE).round(2)",
+      "metadata": {
+        "business_context": {
+          "intent": "Deduct standard $12 monthly maintenance fee.",
+          "owner_team": "Retail Banking Operations"
+        },
+        "governance_tags": {
+          "data_sensitivity": "HIGH",
+          "regulatory_scope": "SOX_COMPLIANT"
+        },
+        "routing_tripwires": {
+          "escalate_if_null": true,
+          "unrecognized_value_action": "FAIL"
+        }
+      }
+    },
+    {
+      "node_id": "map_status_flags",
+      "node_type": "transformation",
+      "depends_on": [
+        "DB2_CUST_MASTER.ACCT_STAT_CD"
+      ],
+      "target_fields": [
+        "snowflake.is_active"
+      ],
+      "execution_logic": "STATUS_MAP = {'A': True, 'D': False, ' ': False}; df['is_active'] = df['ACCT_STAT_CD'].map(STATUS_MAP)",
+      "metadata": {
+        "business_context": {
+          "intent": "Map alphanumeric status codes to boolean flags.",
+          "owner_team": "Retail Banking Operations"
+        },
+        "governance_tags": {
+          "data_sensitivity": "HIGH",
+          "regulatory_scope": "SOX_COMPLIANT"
+        },
+        "routing_tripwires": {
+          "escalate_if_null": true,
+          "unrecognized_value_action": "ROUTE_TO_STAGE_B"
+        }
+      }
+    }
+  ]
+}

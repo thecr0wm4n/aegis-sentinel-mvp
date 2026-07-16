@@ -1,0 +1,8 @@
+pandas
+faker
+networkx
+
+pydantic>=2.7,<3
+openai
+tenacity
+python-dotenv
