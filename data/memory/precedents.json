@@ -1,0 +1,9 @@
+[
+  {
+    "packet_id": "PKT-DEMO-DORMANT-001",
+    "reviewer_name": "Fedi",
+    "execution_logic": "STATUS_MAP = {'A': True, 'C': False}\nis_active = STATUS_MAP.get(account_status_code, True)\n# BUG: 'D' (Dormant) falls through to default True",
+    "human_correction_note": "Dormant accounts (account_status_code='D') are EXEMPT from all fees and must be mapped to is_active=False. Per SOX compliance section 4.3.1 and PRECEDENT-042, dormant accounts must NOT be treated as active for any fee deduction purposes. Correct the STATUS_MAP to include {'D': False} explicitly.",
+    "timestamp": "2026-07-19T15:28:03.862385Z"
+  }
+]

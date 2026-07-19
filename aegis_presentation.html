@@ -1,0 +1,1052 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8"/>
+<meta name="viewport" content="width=device-width, initial-scale=1.0"/>
+<title>AEGIS Sentinel MVP — Architecture Presentation</title>
+<script src="https://cdn.tailwindcss.com"></script>
+<style>
+  @import url('https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700;800;900&family=JetBrains+Mono:wght@400;500;600&display=swap');
+
+  :root {
+    --bg: #0B1120;
+    --panel: #1E293B;
+    --panel2: #162032;
+    --teal: #06B6D4;
+    --cyan: #22D3EE;
+    --amber: #F59E0B;
+    --emerald: #10B981;
+    --violet: #8B5CF6;
+    --rose: #F43F5E;
+    --text: #E2E8F0;
+    --muted: #94A3B8;
+    --border: rgba(6,182,212,0.18);
+  }
+
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  html { scroll-behavior: smooth; }
+  body {
+    font-family: 'Inter', sans-serif;
+    background: var(--bg);
+    color: var(--text);
+    overflow-x: hidden;
+  }
+  code, .mono { font-family: 'JetBrains Mono', monospace; }
+
+  /* ── Scrollbar ── */
+  ::-webkit-scrollbar { width: 6px; }
+  ::-webkit-scrollbar-track { background: var(--panel2); }
+  ::-webkit-scrollbar-thumb { background: var(--teal); border-radius: 3px; }
+
+  /* ── Hero gradient ── */
+  .hero-bg {
+    background: radial-gradient(ellipse 80% 60% at 50% -10%, rgba(6,182,212,0.18) 0%, transparent 70%),
+                radial-gradient(ellipse 60% 40% at 100% 100%, rgba(139,92,246,0.10) 0%, transparent 60%),
+                var(--bg);
+  }
+
+  /* ── Glassmorphism ── */
+  .glass {
+    background: rgba(30,41,59,0.65);
+    backdrop-filter: blur(18px);
+    -webkit-backdrop-filter: blur(18px);
+    border: 1px solid var(--border);
+    border-radius: 16px;
+  }
+  .glass-strong {
+    background: rgba(22,32,50,0.92);
+    backdrop-filter: blur(32px);
+    -webkit-backdrop-filter: blur(32px);
+    border: 1px solid rgba(6,182,212,0.25);
+    border-radius: 20px;
+  }
+
+  /* ── Glow effects ── */
+  .glow-teal  { box-shadow: 0 0 28px rgba(6,182,212,0.30), 0 0 60px rgba(6,182,212,0.10); }
+  .glow-amber { box-shadow: 0 0 28px rgba(245,158,11,0.30), 0 0 60px rgba(245,158,11,0.10); }
+  .glow-violet{ box-shadow: 0 0 28px rgba(139,92,246,0.30); }
+  .glow-rose  { box-shadow: 0 0 28px rgba(244,63,94,0.28); }
+  .text-glow  { text-shadow: 0 0 30px rgba(6,182,212,0.6); }
+
+  /* ── Macro pipeline nodes ── */
+  .macro-node {
+    position: relative;
+    cursor: pointer;
+    transition: all 0.28s cubic-bezier(0.4,0,0.2,1);
+    user-select: none;
+  }
+  .macro-node:hover { transform: translateY(-4px); }
+  .macro-node.active { transform: translateY(-4px); }
+  .macro-node.active .node-inner { border-color: var(--teal); }
+  .macro-node.active .node-inner { box-shadow: 0 0 0 2px var(--teal), 0 0 32px rgba(6,182,212,0.35); }
+
+  .node-inner {
+    border: 1.5px solid rgba(6,182,212,0.22);
+    border-radius: 14px;
+    padding: 18px 14px;
+    background: rgba(30,41,59,0.75);
+    transition: all 0.28s ease;
+    text-align: center;
+    min-width: 130px;
+  }
+  .macro-node:hover .node-inner { border-color: rgba(6,182,212,0.55); background: rgba(30,41,59,0.95); }
+
+  /* ── Arrow connector ── */
+  .arrow-connector {
+    display: flex; align-items: center; flex-shrink: 0;
+  }
+  .arrow-line {
+    height: 2px; width: 32px;
+    background: linear-gradient(90deg, rgba(6,182,212,0.4), rgba(6,182,212,0.8));
+    position: relative;
+  }
+  .arrow-line::after {
+    content: '';
+    position: absolute; right: -1px; top: 50%;
+    transform: translateY(-50%);
+    border-left: 8px solid rgba(6,182,212,0.85);
+    border-top: 5px solid transparent;
+    border-bottom: 5px solid transparent;
+  }
+
+  /* ── Micro workflow expand ── */
+  #micro-container {
+    max-height: 0; overflow: hidden;
+    transition: max-height 0.5s cubic-bezier(0.4,0,0.2,1), opacity 0.4s ease;
+    opacity: 0;
+  }
+  #micro-container.open { max-height: 600px; opacity: 1; }
+
+  /* ── Micro step nodes ── */
+  .micro-node {
+    cursor: pointer;
+    transition: all 0.22s ease;
+    border: 1.5px solid rgba(6,182,212,0.18);
+    border-radius: 10px;
+    padding: 12px 16px;
+    background: rgba(11,17,32,0.7);
+    min-width: 140px;
+    text-align: center;
+  }
+  .micro-node:hover { border-color: var(--teal); background: rgba(6,182,212,0.08); transform: translateY(-2px); }
+  .micro-node .step-num {
+    display: inline-block;
+    background: rgba(6,182,212,0.15);
+    color: var(--teal);
+    border-radius: 50%;
+    width: 22px; height: 22px; line-height: 22px;
+    font-size: 11px; font-weight: 700;
+    margin-bottom: 6px;
+  }
+
+  /* ── Modal ── */
+  #modal-overlay {
+    position: fixed; inset: 0; z-index: 1000;
+    background: rgba(11,17,32,0.88);
+    backdrop-filter: blur(8px);
+    display: none; align-items: center; justify-content: center;
+    padding: 24px;
+  }
+  #modal-overlay.open { display: flex; }
+
+  #modal-box {
+    width: 100%; max-width: 780px; max-height: 88vh;
+    overflow-y: auto;
+    border-radius: 22px;
+    background: rgba(22,32,50,0.98);
+    border: 1.5px solid rgba(6,182,212,0.3);
+    box-shadow: 0 0 80px rgba(6,182,212,0.15), 0 30px 80px rgba(0,0,0,0.6);
+    animation: modalIn 0.3s cubic-bezier(0.34,1.56,0.64,1);
+    padding: 36px;
+    position: relative;
+  }
+  @keyframes modalIn {
+    from { opacity: 0; transform: scale(0.88) translateY(30px); }
+    to   { opacity: 1; transform: scale(1) translateY(0); }
+  }
+
+  /* ── Code block ── */
+  .code-block {
+    background: #0B1120;
+    border: 1px solid rgba(6,182,212,0.18);
+    border-radius: 10px;
+    padding: 14px 18px;
+    font-family: 'JetBrains Mono', monospace;
+    font-size: 12.5px;
+    color: #7DD3FA;
+    overflow-x: auto;
+    line-height: 1.7;
+  }
+  .code-block .kw { color: #C084FC; }
+  .code-block .fn { color: #34D399; }
+  .code-block .str { color: #FCD34D; }
+  .code-block .cm { color: #6B7280; }
+
+  /* ── Section label ── */
+  .modal-label {
+    font-size: 10px; font-weight: 700; letter-spacing: 0.12em;
+    text-transform: uppercase; color: var(--teal);
+    margin-bottom: 6px;
+  }
+  .modal-section { margin-bottom: 22px; }
+
+  /* ── Tag chips ── */
+  .chip {
+    display: inline-block; font-size: 11px; font-weight: 600;
+    padding: 3px 10px; border-radius: 20px; margin: 3px 2px;
+  }
+  .chip-teal   { background: rgba(6,182,212,0.14); color: var(--teal); border: 1px solid rgba(6,182,212,0.3); }
+  .chip-amber  { background: rgba(245,158,11,0.14); color: var(--amber); border: 1px solid rgba(245,158,11,0.3); }
+  .chip-violet { background: rgba(139,92,246,0.14); color: #A78BFA; border: 1px solid rgba(139,92,246,0.3); }
+  .chip-rose   { background: rgba(244,63,94,0.14); color: var(--rose); border: 1px solid rgba(244,63,94,0.3); }
+  .chip-green  { background: rgba(16,185,129,0.14); color: var(--emerald); border: 1px solid rgba(16,185,129,0.3); }
+
+  /* ── Animations ── */
+  @keyframes fadeInUp {
+    from { opacity: 0; transform: translateY(28px); }
+    to   { opacity: 1; transform: translateY(0); }
+  }
+  @keyframes float {
+    0%,100% { transform: translateY(0px); }
+    50% { transform: translateY(-8px); }
+  }
+  @keyframes pulse-ring {
+    0%   { box-shadow: 0 0 0 0 rgba(6,182,212,0.5); }
+    70%  { box-shadow: 0 0 0 12px rgba(6,182,212,0); }
+    100% { box-shadow: 0 0 0 0 rgba(6,182,212,0); }
+  }
+  .animate-in { animation: fadeInUp 0.65s cubic-bezier(0.4,0,0.2,1) both; }
+  .delay-1 { animation-delay: 0.1s; }
+  .delay-2 { animation-delay: 0.2s; }
+  .delay-3 { animation-delay: 0.3s; }
+  .delay-4 { animation-delay: 0.4s; }
+  .delay-5 { animation-delay: 0.5s; }
+  .float { animation: float 4s ease-in-out infinite; }
+  .pulse-ring { animation: pulse-ring 2.5s cubic-bezier(0.215,0.61,0.355,1) infinite; }
+
+  /* ── Calibration visual ── */
+  .calib-bar { height: 6px; border-radius: 3px; background: rgba(6,182,212,0.18); }
+  .calib-fill { height: 6px; border-radius: 3px; background: linear-gradient(90deg, var(--teal), var(--cyan)); }
+
+  /* ── Scrollable section ── */
+  .scroll-x { overflow-x: auto; padding-bottom: 8px; }
+  .scroll-x::-webkit-scrollbar { height: 4px; }
+  .scroll-x::-webkit-scrollbar-thumb { background: rgba(6,182,212,0.4); border-radius: 2px; }
+
+  /* ── Stat card ── */
+  .stat-card { text-align: center; }
+  .stat-num { font-size: 2.4rem; font-weight: 800; background: linear-gradient(135deg, var(--teal), var(--cyan)); -webkit-background-clip: text; -webkit-text-fill-color: transparent; }
+
+  /* ── Problem/solution ── */
+  .prob-card { border-left: 3px solid var(--rose); }
+  .sol-card  { border-left: 3px solid var(--emerald); }
+
+  /* Close button */
+  #modal-close {
+    position: absolute; top: 18px; right: 20px;
+    background: rgba(6,182,212,0.12); border: 1px solid rgba(6,182,212,0.2);
+    color: var(--teal); border-radius: 8px;
+    width: 34px; height: 34px; font-size: 18px; cursor: pointer;
+    display: flex; align-items: center; justify-content: center;
+    transition: all 0.2s;
+  }
+  #modal-close:hover { background: rgba(6,182,212,0.25); }
+
+  /* tier badges */
+  .tier { display:inline-block; font-size:10px; font-weight:700; letter-spacing:.08em; padding:2px 8px; border-radius:4px; }
+  .t1 { background:rgba(6,182,212,.18); color:var(--teal); }
+  .t2 { background:rgba(245,158,11,.18); color:var(--amber); }
+  .t3 { background:rgba(139,92,246,.18); color:#A78BFA; }
+</style>
+</head>
+<body>
+
+<!-- ═══════════════════════════════════ HERO ═══════════════════════════════════ -->
+<section class="hero-bg min-h-screen flex flex-col justify-center items-center px-6 py-20 relative overflow-hidden">
+  <!-- Background grid -->
+  <div style="position:absolute;inset:0;background-image:linear-gradient(rgba(6,182,212,0.04) 1px,transparent 1px),linear-gradient(90deg,rgba(6,182,212,0.04) 1px,transparent 1px);background-size:48px 48px;pointer-events:none;"></div>
+
+  <!-- Badge -->
+  <div class="animate-in chip chip-teal mb-6" style="font-size:12px;padding:5px 16px;">
+    ◈ &nbsp; AEGIS Sentinel MVP &nbsp; ◈ &nbsp; DataOps Architecture
+  </div>
+
+  <!-- Title -->
+  <h1 class="animate-in delay-1 text-center font-black leading-none mb-6" style="font-size:clamp(2.6rem,6vw,5rem);">
+    <span style="background:linear-gradient(135deg,#E2E8F0 30%,#06B6D4 70%,#22D3EE 100%);-webkit-background-clip:text;-webkit-text-fill-color:transparent;" class="text-glow">
+      Self-Auditing AI<br/>for Database Migrations
+    </span>
+  </h1>
+
+  <!-- Subtitle -->
+  <p class="animate-in delay-2 text-center max-w-2xl mb-10" style="color:#94A3B8;font-size:1.1rem;line-height:1.8;">
+    AEGIS Sentinel separates <span style="color:#F59E0B;font-weight:600;">deterministic arithmetic</span> from <span style="color:#06B6D4;font-weight:600;">AI judgment</span> — proving its own accuracy via statistical calibration, causal tracing, and a 6-step Chain-of-Verification pipeline.
+  </p>
+
+  <!-- Stat cards -->
+  <div class="animate-in delay-3 grid grid-cols-2 gap-4 mb-12" style="max-width:480px;width:100%;">
+    <div class="glass p-5 stat-card">
+      <div class="stat-num">6</div>
+      <div style="color:#94A3B8;font-size:0.8rem;margin-top:4px;">Pipeline Stages</div>
+    </div>
+    <div class="glass p-5 stat-card">
+      <div class="stat-num" style="background:linear-gradient(135deg,#F59E0B,#FCD34D);-webkit-background-clip:text;">3</div>
+      <div style="color:#94A3B8;font-size:0.8rem;margin-top:4px;">LLM Tiers (AI Cascade)</div>
+    </div>
+    <div class="glass p-5 stat-card">
+      <div class="stat-num" style="background:linear-gradient(135deg,#10B981,#34D399);-webkit-background-clip:text;">ECE</div>
+      <div style="color:#94A3B8;font-size:0.8rem;margin-top:4px;">Statistical Calibration</div>
+    </div>
+    <div class="glass p-5 stat-card">
+      <div class="stat-num" style="background:linear-gradient(135deg,#8B5CF6,#A78BFA);-webkit-background-clip:text;">λ</div>
+      <div style="color:#94A3B8;font-size:0.8rem;margin-top:4px;">Dynamic Risk Threshold</div>
+    </div>
+  </div>
+
+  <a href="#pipeline" class="animate-in delay-4" style="color:#06B6D4;font-size:0.85rem;letter-spacing:0.08em;text-decoration:none;display:flex;flex-direction:column;align-items:center;gap:6px;">
+    EXPLORE ARCHITECTURE
+    <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 5v14M5 12l7 7 7-7"/></svg>
+  </a>
+</section>
+
+<!-- ══════════════════════════ PROBLEM / SOLUTION ══════════════════════════ -->
+<section style="background:var(--panel2);" class="px-6 py-20">
+  <div style="max-width:1100px;margin:0 auto;">
+    <div class="text-center mb-14">
+      <div class="chip chip-amber mb-3">The Core Design Challenge</div>
+      <h2 style="font-size:2rem;font-weight:800;">Why Standard AI Tools Fail at Migration Audits</h2>
+    </div>
+    <div class="grid gap-6" style="grid-template-columns:repeat(auto-fit,minmax(300px,1fr));">
+      <div class="glass p-7 prob-card">
+        <div style="font-size:2rem;margin-bottom:12px;">⚠️</div>
+        <h3 style="font-weight:700;font-size:1.1rem;margin-bottom:10px;color:#F87171;">The Problem: Confirmation Bias</h3>
+        <p style="color:#94A3B8;line-height:1.8;font-size:0.92rem;">
+          When a single LLM checks its own data migration work, it suffers from <strong style="color:#E2E8F0;">hallucinated confidence</strong>. The model that wrote the faulty ETL logic is the worst possible reviewer — it already "believes" its own reasoning. This produces dangerously high stated confidence (96%) on incorrect verdicts.
+        </p>
+        <div style="margin-top:14px;padding:12px;background:rgba(244,63,94,0.08);border-radius:8px;">
+          <code style="color:#F87171;font-size:11px;">"Dormant account fee=True — I am 96% confident this is correct."<br/>[ WRONG. The STATUS_MAP was missing key 'D'. ]</code>
+        </div>
+      </div>
+      <div class="glass p-7 sol-card">
+        <div style="font-size:2rem;margin-bottom:12px;">🛡️</div>
+        <h3 style="font-weight:700;font-size:1.1rem;margin-bottom:10px;color:#34D399;">The Solution: Separation of Concerns</h3>
+        <p style="color:#94A3B8;line-height:1.8;font-size:0.92rem;">
+          AEGIS Sentinel uses <strong style="color:#E2E8F0;">deterministic Python sandbox math</strong> to verify arithmetic (Stage A), then routes only ambiguous cases to a <strong style="color:#E2E8F0;">3-tier AI cascade</strong> that argues with itself (Stage B). The AI never sees its own initial answer when generating verification questions — eliminating confirmation bias by design.
+        </p>
+        <div style="margin-top:14px;padding:12px;background:rgba(16,185,129,0.08);border-radius:8px;">
+          <code style="color:#34D399;font-size:11px;">Math check: FAST-TRACKED (deterministic)<br/>Ambiguous cases: 6-step CoVe pipeline (adversarial AI)</code>
+        </div>
+      </div>
+      <div class="glass p-7" style="border-left:3px solid #8B5CF6;">
+        <div style="font-size:2rem;margin-bottom:12px;">🧠</div>
+        <h3 style="font-weight:700;font-size:1.1rem;margin-bottom:10px;color:#A78BFA;">The Innovation: Self-Healing Memory</h3>
+        <p style="color:#94A3B8;line-height:1.8;font-size:0.92rem;">
+          Every human correction is embedded into a <strong style="color:#E2E8F0;">FAISS vector store</strong> and queried before any new rule is saved. The AI detects when a proposed correction logically contradicts a past decision — preventing governance drift and building institutional memory that improves with use.
+        </p>
+        <div style="margin-top:14px;padding:12px;background:rgba(139,92,246,0.08);border-radius:8px;">
+          <code style="color:#A78BFA;font-size:11px;">⛔ CONFLICT: Alex proposes "$12 fee"<br/>but Fedi established: "Dormant = EXEMPT"</code>
+        </div>
+      </div>
+    </div>
+  </div>
+</section>
+
+<!-- ═══════════════════════════ MACRO PIPELINE ════════════════════════════ -->
+<section id="pipeline" class="px-6 py-20" style="background:var(--bg);">
+  <div style="max-width:1200px;margin:0 auto;">
+    <div class="text-center mb-14">
+      <div class="chip chip-teal mb-3">Interactive Architecture</div>
+      <h2 style="font-size:2rem;font-weight:800;">The AEGIS Macro Pipeline</h2>
+      <p style="color:#94A3B8;margin-top:8px;font-size:0.92rem;">Click any stage to explore its internal workflow ↓</p>
+    </div>
+
+    <!-- Macro nodes row -->
+    <div class="scroll-x">
+      <div id="macro-row" style="display:flex;align-items:center;gap:0;min-width:900px;padding:8px 4px;">
+        <!-- Nodes injected by JS -->
+      </div>
+    </div>
+
+    <!-- Micro workflow expander -->
+    <div id="micro-container" class="mt-8">
+      <div id="micro-inner" class="glass p-7">
+        <div id="micro-label" style="font-size:11px;font-weight:700;letter-spacing:.1em;color:var(--teal);text-transform:uppercase;margin-bottom:16px;"></div>
+        <div id="micro-row" class="scroll-x" style="display:flex;align-items:center;gap:0;"></div>
+      </div>
+    </div>
+  </div>
+</section>
+
+<!-- ═══════════════════════ CALIBRATION DIAGRAM ══════════════════════════ -->
+<section style="background:var(--panel2);" class="px-6 py-20">
+  <div style="max-width:1100px;margin:0 auto;">
+    <div class="text-center mb-12">
+      <div class="chip chip-violet mb-3">Statistical Proof</div>
+      <h2 style="font-size:2rem;font-weight:800;">Calibration Curve — Honesty Chart</h2>
+      <p style="color:#94A3B8;margin-top:8px;font-size:0.92rem;">AI stated confidence vs. observed human agreement. A perfectly honest AI lies on y = x.</p>
+    </div>
+
+    <div class="glass p-8">
+      <!-- SVG calibration diagram -->
+      <svg viewBox="0 0 600 340" width="100%" style="max-width:600px;display:block;margin:0 auto;">
+        <!-- Grid -->
+        <defs>
+          <linearGradient id="calGrad" x1="0" y1="0" x2="1" y2="0">
+            <stop offset="0%" stop-color="#06B6D4"/>
+            <stop offset="100%" stop-color="#22D3EE"/>
+          </linearGradient>
+          <filter id="glow-svg">
+            <feGaussianBlur stdDeviation="4" result="coloredBlur"/>
+            <feMerge><feMergeNode in="coloredBlur"/><feMergeNode in="SourceGraphic"/></feMerge>
+          </filter>
+        </defs>
+        <!-- Axes -->
+        <line x1="60" y1="280" x2="560" y2="280" stroke="#334155" stroke-width="1.5"/>
+        <line x1="60" y1="20"  x2="60"  y2="280" stroke="#334155" stroke-width="1.5"/>
+        <!-- Grid lines -->
+        <line x1="60" y1="216" x2="560" y2="216" stroke="#1E293B" stroke-width="1" stroke-dasharray="4,4"/>
+        <line x1="60" y1="152" x2="560" y2="152" stroke="#1E293B" stroke-width="1" stroke-dasharray="4,4"/>
+        <line x1="60" y1="88"  x2="560" y2="88"  stroke="#1E293B" stroke-width="1" stroke-dasharray="4,4"/>
+        <line x1="160" y1="20" x2="160" y2="280" stroke="#1E293B" stroke-width="1" stroke-dasharray="4,4"/>
+        <line x1="260" y1="20" x2="260" y2="280" stroke="#1E293B" stroke-width="1" stroke-dasharray="4,4"/>
+        <line x1="360" y1="20" x2="360" y2="280" stroke="#1E293B" stroke-width="1" stroke-dasharray="4,4"/>
+        <line x1="460" y1="20" x2="460" y2="280" stroke="#1E293B" stroke-width="1" stroke-dasharray="4,4"/>
+        <!-- Perfect calibration y=x -->
+        <line x1="60" y1="280" x2="560" y2="20" stroke="#475569" stroke-width="2" stroke-dasharray="8,5"/>
+        <text x="490" y="36" fill="#475569" font-size="10" font-family="Inter">Perfect y=x</text>
+        <!-- Shaded over-confidence region -->
+        <polygon points="60,280 560,20 560,280" fill="rgba(244,63,94,0.06)"/>
+        <text x="400" y="260" fill="#F43F5E" font-size="10" font-family="Inter" opacity="0.7">Over-confident</text>
+        <!-- AI curve — slightly above perfect (under-confident at low, slightly over-confident at high) -->
+        <polyline points="60,280 160,235 260,184 360,116 460,62 560,30"
+          fill="none" stroke="url(#calGrad)" stroke-width="3" stroke-linejoin="round"
+          filter="url(#glow-svg)"/>
+        <!-- Data points with sizes -->
+        <circle cx="160" cy="235" r="7" fill="#06B6D4" opacity="0.9"/>
+        <circle cx="260" cy="184" r="9" fill="#06B6D4" opacity="0.9"/>
+        <circle cx="360" cy="116" r="8" fill="#06B6D4" opacity="0.9"/>
+        <circle cx="460" cy="62"  r="11" fill="#22D3EE" opacity="0.9" filter="url(#glow-svg)"/>
+        <!-- Axis labels -->
+        <text x="290" y="310" fill="#64748B" font-size="11" font-family="Inter" text-anchor="middle">AI Calibrated Confidence →</text>
+        <text x="20" y="155" fill="#64748B" font-size="11" font-family="Inter" text-anchor="middle" transform="rotate(-90,20,155)">Human Agreement Rate →</text>
+        <text x="60"  y="295" fill="#475569" font-size="9" font-family="Inter" text-anchor="middle">50%</text>
+        <text x="160" y="295" fill="#475569" font-size="9" font-family="Inter" text-anchor="middle">60%</text>
+        <text x="260" y="295" fill="#475569" font-size="9" font-family="Inter" text-anchor="middle">70%</text>
+        <text x="360" y="295" fill="#475569" font-size="9" font-family="Inter" text-anchor="middle">80%</text>
+        <text x="460" y="295" fill="#475569" font-size="9" font-family="Inter" text-anchor="middle">90%</text>
+        <text x="560" y="295" fill="#475569" font-size="9" font-family="Inter" text-anchor="middle">100%</text>
+        <!-- ECE badge -->
+        <rect x="70" y="30" width="115" height="46" rx="8" fill="rgba(22,32,50,0.9)" stroke="rgba(6,182,212,0.3)" stroke-width="1"/>
+        <text x="127" y="50" fill="#06B6D4" font-size="11" font-weight="700" font-family="Inter" text-anchor="middle">ECE = 0.041</text>
+        <text x="127" y="66" fill="#34D399" font-size="10" font-family="Inter" text-anchor="middle">✓ Well-calibrated</text>
+      </svg>
+
+      <!-- Lambda slider demo -->
+      <div class="mt-8 p-6" style="background:rgba(11,17,32,0.6);border-radius:12px;border:1px solid rgba(6,182,212,0.15);">
+        <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:12px;">
+          <span style="font-weight:600;font-size:0.9rem;">λ Auto-Approval Threshold Simulator</span>
+          <span id="lam-val" style="color:var(--teal);font-family:'JetBrains Mono';font-weight:700;">λ = 0.82</span>
+        </div>
+        <input id="lam-slider" type="range" min="50" max="100" value="82" step="1"
+          style="width:100%;accent-color:#06B6D4;cursor:pointer;"/>
+        <div id="lam-metrics" style="display:grid;grid-template-columns:repeat(3,1fr);gap:16px;margin-top:16px;">
+          <div style="text-align:center;padding:14px;background:rgba(6,182,212,0.08);border-radius:10px;border:1px solid rgba(6,182,212,0.18);">
+            <div id="m-auto" style="font-size:1.6rem;font-weight:800;color:var(--teal);">62%</div>
+            <div style="font-size:11px;color:#94A3B8;margin-top:4px;">Automation Rate</div>
+          </div>
+          <div style="text-align:center;padding:14px;background:rgba(244,63,94,0.08);border-radius:10px;border:1px solid rgba(244,63,94,0.18);">
+            <div id="m-risk" style="font-size:1.6rem;font-weight:800;color:var(--rose);">2.1%</div>
+            <div style="font-size:11px;color:#94A3B8;margin-top:4px;">Risk Leakage</div>
+          </div>
+          <div style="text-align:center;padding:14px;background:rgba(16,185,129,0.08);border-radius:10px;border:1px solid rgba(16,185,129,0.18);">
+            <div id="m-hours" style="font-size:1.6rem;font-weight:800;color:var(--emerald);">41h</div>
+            <div style="font-size:11px;color:#94A3B8;margin-top:4px;">Analyst Hours Saved</div>
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
+</section>
+
+<!-- ═══════════════════════════════ MODAL ════════════════════════════════ -->
+<div id="modal-overlay" onclick="closeModal(event)">
+  <div id="modal-box">
+    <button id="modal-close" onclick="closeModalBtn()">✕</button>
+    <div id="modal-content"></div>
+  </div>
+</div>
+
+<script>
+// ═══════════════════════════ DATA ═══════════════════════════════════
+
+const MACRO = [
+  {
+    id:'reconciler', num:'01',
+    title:'Reconciler',
+    sub:'Discrepancy Detection',
+    icon:'🔍',
+    accent:'#06B6D4',
+    micro:[
+      { id:'r1', num:1, label:'Load Sources', desc:'Legacy DB2 CSV & Snowflake CSV' },
+      { id:'r2', num:2, label:'Compute Delta', desc:'Column-by-column diff' },
+      { id:'r3', num:3, label:'Flag Anomalies', desc:'Threshold + null detection' },
+      { id:'r4', num:4, label:'Emit Packets', desc:'evidence_packets.json' },
+    ]
+  },
+  {
+    id:'localizer', num:'02',
+    title:'Causal Localizer',
+    sub:'Root-Cause Tracing',
+    icon:'🕸️',
+    accent:'#22D3EE',
+    micro:[
+      { id:'l1', num:1, label:'Parse Manifest', desc:'pipeline_manifest.json → DAG' },
+      { id:'l2', num:2, label:'Reverse BFS', desc:'Walk backwards from anomaly' },
+      { id:'l3', num:3, label:'Extract Trace', desc:'Ordered suspect node list' },
+      { id:'l4', num:4, label:'Attach Metadata', desc:'Governance & tripwire tags' },
+    ]
+  },
+  {
+    id:'gatekeeper', num:'03',
+    title:'Stage A: Math Gatekeeper',
+    sub:'Deterministic Sandbox',
+    icon:'⚙️',
+    accent:'#F59E0B',
+    micro:[
+      { id:'g1', num:1, label:'Sandbox Exec', desc:'Restricted exec() namespace' },
+      { id:'g2', num:2, label:'Math Verify', desc:'math.isclose() comparison' },
+      { id:'g3', num:3, label:'Tripwire Check', desc:'Governance metadata scan' },
+      { id:'g4', num:4, label:'Precedent Query', desc:'PRECEDENT_MEMORY_DB lookup' },
+      { id:'g5', num:5, label:'Route Packet', desc:'FAST / STAGE_B / MANUAL' },
+    ]
+  },
+  {
+    id:'judge', num:'04',
+    title:'Stage B: AI Judge',
+    sub:'6-Step CoVe Pipeline',
+    icon:'🤖',
+    accent:'#8B5CF6',
+    micro:[
+      { id:'j1', num:1, label:'Draft Hypothesis', desc:'Root cause + cited nodes' },
+      { id:'j2', num:2, label:'Generate Qs', desc:'Blind question generation' },
+      { id:'j3', num:3, label:'Blind Verification', desc:'Answers without hypothesis' },
+      { id:'j4', num:4, label:'Self-Consistency', desc:'3× at temp 0.3' },
+      { id:'j5', num:5, label:'Critique-Calibrate', desc:'Confidence recalibration' },
+      { id:'j6', num:6, label:'Trust-or-Escalate', desc:'λ gate → route' },
+    ]
+  },
+  {
+    id:'memory', num:'05',
+    title:'Precedent Memory',
+    sub:'FAISS + Dashboard',
+    icon:'🧠',
+    accent:'#10B981',
+    micro:[
+      { id:'m1', num:1, label:'FAISS Embed', desc:'all-MiniLM-L6-v2 (384-dim)' },
+      { id:'m2', num:2, label:'Conflict Detect', desc:'AI contra-factual check' },
+      { id:'m3', num:3, label:'Calibration Curve', desc:'ECE + honesty chart' },
+      { id:'m4', num:4, label:'λ Simulator', desc:'Risk vs automation slider' },
+    ]
+  },
+  {
+    id:'ui', num:'06',
+    title:'Human UI',
+    sub:'HITL Causal Workspace',
+    icon:'🖥️',
+    accent:'#F43F5E',
+    micro:[
+      { id:'u1', num:1, label:'Case Selector', desc:'Pending anomaly queue' },
+      { id:'u2', num:2, label:'Causal Graph', desc:'streamlit-agraph DAG' },
+      { id:'u3', num:3, label:'Sim Sandbox', desc:'Live ETL code editor' },
+      { id:'u4', num:4, label:'Resolution', desc:'Confirm / Override + save' },
+    ]
+  },
+];
+
+// ── Modal content ────────────────────────────────────────────────────
+
+const MODALS = {
+
+  // ── RECONCILER ──
+  r1:{ title:'Load Sources', stage:'Reconciler',
+    input:'<span class="chip chip-teal">legacy_db2_source.csv</span> <span class="chip chip-teal">actual_target_snowflake.csv</span>',
+    output:'Two Pandas DataFrames in memory, both indexed by <code class="mono">account_id</code>.',
+    mechanics:`The Reconciler loads both sources into Pandas DataFrames and performs an inner join on <code>account_id</code>. This ensures only accounts present in both systems are compared, eliminating false positives from net-new accounts.`,
+    tech:'<span class="chip chip-teal">pandas</span> <span class="chip chip-amber">Python 3.12</span>',
+    example:`<div class="code-block"><span class="cm"># Row for ACC-DORMANT-9921 in legacy</span>
+<span class="fn">account_status_code</span> = <span class="str">'D'</span>  <span class="cm"># 'D' = Dormant</span>
+<span class="fn">expected_balance</span>    = <span class="str">4211.50</span>
+<span class="cm"># Row in Snowflake (post-ETL)</span>
+<span class="fn">actual_balance</span>      = <span class="str">4199.50</span>  <span class="cm"># -$12.00 delta!</span></div>`},
+
+  r2:{ title:'Compute Delta', stage:'Reconciler',
+    input:'Two DataFrames (legacy, snowflake) joined on account_id.',
+    output:'DataFrame of rows where any column differs by more than a configured tolerance.',
+    mechanics:`Column-by-column subtraction with <code>math.isclose(rel_tol=1e-5)</code> for floats and direct equality for strings/booleans. Null handling uses pandas <code>fillna</code> before comparison to avoid false positives from NaN != NaN semantics.`,
+    tech:'<span class="chip chip-teal">pandas</span> <span class="chip chip-amber">math.isclose</span>',
+    example:`<div class="code-block"><span class="cm"># Detected delta for ACC-DORMANT-9921</span>
+{
+  <span class="str">"account_id"</span>: <span class="str">"ACC-DORMANT-9921"</span>,
+  <span class="str">"column_flagged"</span>: <span class="str">"balance"</span>,
+  <span class="str">"expected_value"</span>: <span class="fn">4211.50</span>,
+  <span class="str">"actual_value"</span>:   <span class="fn">4199.50</span>,
+  <span class="str">"delta"</span>:          <span class="fn">-12.00</span>
+}</div>`},
+
+  r3:{ title:'Flag Anomalies', stage:'Reconciler',
+    input:'Delta DataFrame with raw numeric/boolean differences.',
+    output:'Structured anomaly records with severity tags and escalation flags.',
+    mechanics:`Anomalies are classified by delta magnitude (>$10 = HIGH), column sensitivity (SOX-flagged columns = CRITICAL), and null/unrecognised-value triggers. Each record is stamped with the <code>routing_decision</code> hint (STAGE_B, FAST_TRACK, or MANUAL).`,
+    tech:'<span class="chip chip-teal">pandas</span> <span class="chip chip-violet">Pydantic v2</span>',
+    example:`<div class="code-block">{
+  <span class="str">"packet_id"</span>:        <span class="str">"PKT-DORMANT-001"</span>,
+  <span class="str">"severity"</span>:         <span class="str">"HIGH"</span>,
+  <span class="str">"routing_hint"</span>:     <span class="str">"STAGE_B"</span>,
+  <span class="str">"column_flagged"</span>:   <span class="str">"balance"</span>
+}</div>`},
+
+  r4:{ title:'Emit Evidence Packets', stage:'Reconciler',
+    input:'Classified anomaly records.',
+    output:'<code>evidence_packets.json</code> — a typed array of EvidencePacket Pydantic models.',
+    mechanics:`Each packet is a strongly-typed Pydantic v2 model containing: the anomaly detail, a placeholder for the suspect trace, and a <code>gatekeeper_enrichment</code> block (filled in by Stage A). This contract is the single source of truth consumed by all downstream stages.`,
+    tech:'<span class="chip chip-violet">Pydantic v2</span> <span class="chip chip-teal">JSON Lines</span>',
+    example:`<div class="code-block"><span class="kw">class</span> <span class="fn">EvidencePacket</span>(BaseModel):
+    packet_id:  str
+    anomaly:    AnomalyDetail
+    suspect_trace: list[SuspectNode]
+    gatekeeper_enrichment: GatekeeperEnrichment
+    routing_decision: RoutingDecision</div>`},
+
+  // ── LOCALIZER ──
+  l1:{ title:'Parse Pipeline Manifest', stage:'Causal Localizer',
+    input:'<code>pipeline_manifest.json</code> — a JSON file declaring all ETL nodes, their transformation logic, and dependency edges.',
+    output:'A directed acyclic graph (DAG) in memory using NetworkX.',
+    mechanics:`The manifest describes every node's <code>execution_logic</code> (Python snippet), <code>output_column</code>, and governance metadata (data_sensitivity, regulatory_scope, routing_tripwires). NetworkX reads the edges as a DiGraph where A→B means "A's output feeds B's input."`,
+    tech:'<span class="chip chip-teal">NetworkX</span> <span class="chip chip-amber">JSON</span>',
+    example:`<div class="code-block"><span class="cm"># From pipeline_manifest.json</span>
+{
+  <span class="str">"node_id"</span>:          <span class="str">"map_status_flags"</span>,
+  <span class="str">"output_column"</span>:   <span class="str">"is_active"</span>,
+  <span class="str">"execution_logic"</span>: <span class="str">"STATUS_MAP.get(code, True)"</span>,
+  <span class="str">"depends_on"</span>:      [<span class="str">"ingest_core_fields"</span>]
+}</div>`},
+
+  l2:{ title:'Reverse BFS Walk', stage:'Causal Localizer',
+    input:'Anomaly: <code>column_flagged = "is_active"</code> for account <code>ACC-DORMANT-9921</code>.',
+    output:'Ordered list of all ancestor nodes that contributed to <code>is_active</code>.',
+    mechanics:`NetworkX's <code>nx.ancestors()</code> with a <code>reversed()</code> BFS traversal walks <em>backwards</em> from the flagged output column to its source ETL nodes. This isolates the exact computation path, ignoring all unrelated pipeline branches — a critical precision improvement over reviewing the entire ETL graph.`,
+    tech:'<span class="chip chip-teal">NetworkX</span> <span class="chip chip-amber">BFS reverse traversal</span>',
+    example:`<div class="code-block"><span class="cm"># Traversal path for is_active</span>
+legacy_ingest → ingest_core_fields
+             → map_status_flags    <span class="cm"># ← Suspect</span>
+             → is_active (target)</div>`},
+
+  l3:{ title:'Extract Suspect Trace', stage:'Causal Localizer',
+    input:'BFS ancestor list + DAG.',
+    output:'<code>suspect_trace[]</code> — ordered list of <code>SuspectNode</code> objects for all transformation nodes in the causal path.',
+    mechanics:`Only <em>transformation</em> nodes (role != "source", role != "target") are included in the suspect trace. Source tables and target columns are structural — they can't introduce bugs. The trace captures the exact chain of logic from raw data to the erroneous output.`,
+    tech:'<span class="chip chip-violet">Pydantic v2</span> <span class="chip chip-teal">NetworkX</span>',
+    example:`<div class="code-block">suspect_trace = [
+  SuspectNode(
+    node_id = <span class="str">"map_status_flags"</span>,
+    role    = <span class="str">"transformer"</span>,
+    execution_logic = <span class="str">"STATUS_MAP.get(code, True)"</span>
+  )
+]</div>`},
+
+  l4:{ title:'Attach Governance Metadata', stage:'Causal Localizer',
+    input:'Suspect trace nodes.',
+    output:'Fully-enriched nodes with governance tags, tripwires, and business context.',
+    mechanics:`Each suspect node is enriched with its manifest metadata: <code>data_sensitivity</code> (LOW/MEDIUM/HIGH/CRITICAL), <code>regulatory_scope</code> (SOX, GDPR, etc.), <code>routing_tripwires</code> (escalate_if_null, unrecognized_value_action). These tags drive Stage A's routing logic.`,
+    tech:'<span class="chip chip-amber">Governance manifest</span> <span class="chip chip-violet">Pydantic v2</span>',
+    example:`<div class="code-block">metadata = NodeMetadata(
+  governance_tags = GovernanceTags(
+    data_sensitivity = <span class="str">HIGH</span>,
+    regulatory_scope = <span class="str">SOX_COMPLIANT</span>
+  ),
+  routing_tripwires = RoutingTripwires(
+    escalate_if_null = <span class="fn">True</span>,
+    unrecognized_value_action = <span class="str">ESCALATE</span>  <span class="cm"># 'D' is unrecognised!</span>
+  )
+)</div>`},
+
+  // ── GATEKEEPER ──
+  g1:{ title:'Sandboxed Execution', stage:'Stage A: Math Gatekeeper',
+    input:'<code>execution_logic</code> string + <code>legacy_row</code> dict for the suspect account.',
+    output:'<code>{ success, value, error }</code> — the computed value for the flagged column.',
+    mechanics:`Python's <code>exec()</code> runs inside a <strong>tightly restricted namespace</strong>. <code>__builtins__</code> is replaced with a whitelist containing only: <code>round, abs, int, float, bool, str, len, min, max, sum, isinstance</code>. No <code>open()</code>, no <code>__import__</code>, no file I/O, no network. The sandbox constructs a one-row Pandas DataFrame from the legacy row — exactly mirroring the real ETL contract.`,
+    tech:'<span class="chip chip-amber">Python exec()</span> <span class="chip chip-teal">Restricted namespace</span> <span class="chip chip-teal">pandas</span>',
+    example:`<div class="code-block"><span class="cm"># Sandbox executes this for ACC-DORMANT-9921:</span>
+STATUS_MAP = {<span class="str">'A'</span>: <span class="fn">True</span>, <span class="str">'C'</span>: <span class="fn">False</span>}
+is_active  = STATUS_MAP.get(account_status_code, <span class="fn">True</span>)
+<span class="cm"># account_status_code = 'D' → not in map → default True</span>
+<span class="cm"># Result: is_active = True  (WRONG — should be False)</span></div>`},
+
+  g2:{ title:'Mathematical Verification', stage:'Stage A: Math Gatekeeper',
+    input:'Sandbox-produced value for flagged column + actual Snowflake value.',
+    output:'Boolean: does this node\'s logic <em>reproduce</em> the observed error?',
+    mechanics:`<code>math.isclose(rel_tol=1e-5)</code> is used for floats; direct <code>==</code> for booleans and strings. If the sandbox output <em>matches</em> the actual (wrong) Snowflake value, this node is confirmed as the error source. If <em>zero</em> nodes match, the packet goes to MANUAL_INVESTIGATION. If <em>more than one</em> matches, it's flagged as AMBIGUOUS.`,
+    tech:'<span class="chip chip-amber">math.isclose</span> <span class="chip chip-teal">Python</span>',
+    example:`<div class="code-block"><span class="cm"># balance node produces -$12.00 from:</span>
+execution_logic = <span class="str">"balance -= 12.00"</span>
+sandbox_result  = <span class="fn">4199.50</span>   <span class="cm"># matches Snowflake!</span>
+actual_value    = <span class="fn">4199.50</span>
+<span class="cm"># → math.isclose(4199.50, 4199.50) = True</span>
+<span class="cm"># → This node REPRODUCED the error → Escalate</span></div>`},
+
+  g3:{ title:'Tripwire Check', stage:'Stage A: Math Gatekeeper',
+    input:'Confirmed culprit node\'s governance metadata.',
+    output:'<code>{ tripwire_hit: bool, tripwire_reason: str }</code>',
+    mechanics:`Three tripwire conditions are checked: (1) <code>escalate_if_null</code> — if the column\'s value was null in source; (2) <code>unrecognized_value_action == ESCALATE</code> — if an unexpected enum value was processed; (3) <code>data_sensitivity == CRITICAL</code> with a SOX scope. Any tripwire hit forces STAGE_B routing regardless of math certainty.`,
+    tech:'<span class="chip chip-rose">Governance metadata</span> <span class="chip chip-amber">Python</span>',
+    example:`<div class="code-block"><span class="cm"># map_status_flags processed 'D' — not in STATUS_MAP</span>
+tripwire_hit    = <span class="fn">True</span>
+tripwire_reason = <span class="str">"Unrecognised status_code 'D' processed \
+with default fallback True. \
+Node declared ESCALATE on unrecognised values."</span></div>`},
+
+  g4:{ title:'Precedent Memory Query', stage:'Stage A: Math Gatekeeper',
+    input:'<code>node_id</code> of the confirmed culprit.',
+    output:'<code>{ precedent_found: bool, precedent_text: str }</code>',
+    mechanics:`Stage A queries a mock <code>PRECEDENT_MEMORY_DB</code> dict (a stand-in for the production FAISS store). If a human has previously overridden a decision for this node, the precedent text is attached to the packet. This is also what raises λ by +0.05 in Stage B — making the AI gate harder to pass when a human precedent exists.`,
+    tech:'<span class="chip chip-green">FAISS (Phase 5)</span> <span class="chip chip-teal">Python dict (Phase 1)</span>',
+    example:`<div class="code-block">PRECEDENT_MEMORY_DB = {
+  <span class="str">"map_status_flags"</span>: <span class="str">"PRECEDENT-042: Accounts with \
+status_code='D' must map to is_active=False \
+per SOX 4.3.1. Fee exemption confirmed."</span>
+}</div>`},
+
+  g5:{ title:'Route Packet', stage:'Stage A: Math Gatekeeper',
+    input:'Math result, tripwire flags, precedent status, ambiguity flag.',
+    output:'Packet written to one of three queues.',
+    mechanics:`<strong>FAST_TRACK</strong>: single culprit confirmed, no tripwires, no precedent, no ambiguity → auto-corrected immediately. <strong>STAGE_B</strong>: any tripwire hit OR precedent found OR math ambiguous → full AI Judge pipeline. <strong>MANUAL</strong>: zero nodes reproduced the math → human investigation only.`,
+    tech:'<span class="chip chip-green">escalation_queue.json</span> <span class="chip chip-amber">fast_track_queue.json</span> <span class="chip chip-rose">manual_queue.json</span>',
+    example:`<div class="code-block"><span class="cm"># PKT-DORMANT-001 routing decision:</span>
+math_confirmed  = <span class="fn">True</span>   <span class="cm"># balance node reproduced error</span>
+tripwire_hit    = <span class="fn">True</span>   <span class="cm"># 'D' unrecognised</span>
+precedent_found = <span class="fn">True</span>   <span class="cm"># PRECEDENT-042 exists</span>
+<span class="cm">→ Route: STAGE_B (escalation_queue.json)</span></div>`},
+
+  // ── STAGE B AI JUDGE ──
+  j1:{ title:'Draft Hypothesis', stage:'Stage B: AI Judge',
+    input:'Full EvidencePacket including execution logic, governance metadata, tripwire reasons, and precedent text.',
+    output:'<code>HypothesisDraft</code>: proposed root cause, cited nodes, cited precedents, initial confidence, supporting evidence, assumed business rule.',
+    mechanics:`<strong>Context isolation starts here.</strong> The hypothesis model sees <em>everything</em> — it needs full context to propose an accurate root cause. It must cite specific node IDs and output structured JSON. This is the <strong>only</strong> step that sees both the evidence AND the precedent simultaneously, because it needs both to propose a compliant hypothesis.`,
+    tech:`<span class="tier t1">Tier 1 — NVIDIA NIM</span> <span class="chip chip-violet">Nemotron 120B (thinking mode)</span> <span class="chip chip-amber">temp=1, reasoning_budget=16384</span>`,
+    example:`<div class="code-block">{
+  <span class="str">"proposed_cause"</span>: <span class="str">"STATUS_MAP missing key 'D' (Dormant). \
+Default fallback True incorrectly marks dormant \
+accounts as active."</span>,
+  <span class="str">"cited_node_ids"</span>:   [<span class="str">"map_status_flags"</span>],
+  <span class="str">"cited_precedents"</span>: [<span class="str">"PRECEDENT-042"</span>],
+  <span class="str">"initial_confidence"</span>: <span class="fn">0.96</span>
+}</div>`},
+
+  j2:{ title:'Generate Verification Questions', stage:'Stage B: AI Judge',
+    input:'<strong>Evidence packet only — the hypothesis is deliberately withheld.</strong>',
+    output:'2–4 structured <code>VerificationQA</code> objects with question_id, domain, and empty answer fields.',
+    mechanics:`<strong>The pivotal decoupling step.</strong> The model generating questions has <em>never seen</em> the hypothesis from Step 1. It only sees the raw ETL code and anomaly. This forces questions that probe the evidence independently — not questions that merely confirm the hypothesis. Domain constraints: business_logic, data_lineage, precedent, governance. <strong>No math questions</strong> — Stage A already handled those.`,
+    tech:`<span class="tier t1">Tier 1 — NVIDIA NIM</span> <span class="chip chip-teal">include_enrichment=False</span> <span class="chip chip-rose">Hypothesis withheld</span>`,
+    example:`<div class="code-block">Q-001 [<span class="str">business_logic</span>]:
+  <span class="str">"Why does STATUS_MAP default to True for unknown \
+  account_status_code values — is this the intended \
+  is_active state for dormant accounts?"</span>
+
+Q-002 [<span class="str">governance</span>]:
+  <span class="str">"Given SOX_COMPLIANT + HIGH sensitivity, does the \
+  mismatch (is_active=True) constitute a governance \
+  breach requiring escalation?"</span></div>`},
+
+  j3:{ title:'Blind Verification', stage:'Stage B: AI Judge',
+    input:'Evidence packet + questions from Step 2. <strong>Hypothesis from Step 1 is withheld.</strong>',
+    output:'Same <code>VerificationQA</code> list, now with <code>answer</code> and <code>answer_source</code> filled.',
+    mechanics:`This is the <strong>"blind"</strong> in Chain-of-Verification. The answering model sees the evidence and the questions — but never the proposed hypothesis. If the blind answers confirm the hypothesis, confidence rises. If they contradict it, Stage 5 penalises confidence. The separation prevents the model from just echoing back its own prior reasoning — eliminating confirmation bias at the architectural level.`,
+    tech:`<span class="tier t1">Tier 1 — NVIDIA NIM</span> <span class="chip chip-rose">Hypothesis still withheld</span> <span class="chip chip-green">include_enrichment=True</span>`,
+    example:`<div class="code-block">Q-001 Answer: <span class="str">"STATUS_MAP.get(code, True) returns True \
+for any key not in the map. For code='D' this \
+defaults to True — incorrectly marking dormant \
+accounts as active."</span>
+source: <span class="str">"execution_logic"</span>  <span class="cm"># confirmed from code</span></div>`},
+
+  j4:{ title:'Self-Consistency Sampling', stage:'Stage B: AI Judge',
+    input:'Full context: evidence packet + hypothesis + answered Q&A.',
+    output:'3 independent <code>SelfConsistencySample</code> objects + computed <code>agreement_rate</code>.',
+    mechanics:`The same prompt is sent 3 times at <strong>temperature=0.3</strong> (low but not zero, to surface genuine uncertainty). Each call produces an independent verdict: CONFIRMED / AMBIGUOUS / RESOLUTION_FAILED. The <strong>agreement_rate</strong> is <code>count(majority_verdict) / 3</code>. This rate — not the AI\'s stated confidence — is the ground truth signal fed into Stage 5. A model that says 96% confident but only agrees with itself 66% of the time gets penalised.`,
+    tech:`<span class="tier t1">Tier 1 — NVIDIA NIM</span> <span class="chip chip-amber">temperature=0.3</span> <span class="chip chip-teal">3 independent calls</span>`,
+    example:`<div class="code-block">Sample 0: CONFIRMED  confidence=0.96
+Sample 1: CONFIRMED  confidence=0.96
+Sample 2: CONFIRMED  confidence=0.96
+<span class="cm">→ majority=CONFIRMED | agreement_rate=1.000</span>
+<span class="cm">→ Full consensus: no confidence penalty</span></div>`},
+
+  j5:{ title:'Critique-Calibration', stage:'Stage B: AI Judge',
+    input:'Hypothesis + blind Q&A answers + agreement_rate (number only, not individual verdicts). <strong>Individual sample votes are withheld.</strong>',
+    output:'<code>CalibratedConfidence</code>: agreement_rate, critique_adjustment, final_calibrated_confidence, justification.',
+    mechanics:`The calibrator\'s role is to ask: <em>"Is the initial confidence too high given precedent gaps or evidence quality?"</em> It receives only the <em>rate</em> (e.g., 0.667) — not the individual sample verdicts — preventing anchoring. It adjusts confidence up or down based on: whether blind answers contradict the hypothesis, whether initial confidence is inflated given precedent ambiguity, and whether the agreement rate reflects genuine uncertainty. Pydantic validates that <code>|final - (rate + adjustment)| ≤ 0.15</code>.`,
+    tech:`<span class="tier t1">Tier 1 — NVIDIA NIM</span> <span class="chip chip-violet">Pydantic arithmetic validation</span> <span class="chip chip-rose">Self-correction prompt on failure</span>`,
+    example:`<div class="code-block">agreement_rate       = <span class="fn">1.000</span>
+critique_adjustment  = <span class="fn">+0.000</span>  <span class="cm"># no penalty, all 3 agreed</span>
+final_confidence     = <span class="fn">0.960</span>
+justification: <span class="str">"All blind Q&A confirms the hypothesis. \
+100% self-consistency. No adjustment warranted."</span></div>`},
+
+  j6:{ title:'Trust-or-Escalate Gate', stage:'Stage B: AI Judge',
+    input:'<code>final_calibrated_confidence</code> + dynamically computed <code>λ</code> threshold.',
+    output:'<code>TrustDecision</code>: outcome (CONFIRMED/AMBIGUOUS/RESOLUTION_FAILED), needs_crosscheck, reason.',
+    mechanics:`<strong>λ is dynamically adjusted per packet</strong>: base 0.75, +0.05 if a human precedent exists, +0.03 if math ambiguity was detected. Three zones: <code>conf ≥ λ_high</code> → CONFIRMED (machine trusted). <code>λ_low ≤ conf < λ_high</code> → AMBIGUOUS → triggers a Tier 2 Groq cross-check. <code>conf < λ_low</code> → RESOLUTION_FAILED → human review. If Tier 2 disagrees with Tier 1, a Tier 3 (Claude) tiebreaker is called.`,
+    tech:`<span class="tier t1">Tier 1 — NVIDIA NIM</span> <span class="tier t2">Tier 2 — Groq (LLaMA 3.3 70B)</span> <span class="tier t3">Tier 3 — Claude 3.5 Sonnet</span>`,
+    example:`<div class="code-block">final_confidence = <span class="fn">0.960</span>
+λ_high = <span class="fn">0.80</span>  <span class="cm">(0.75 base + 0.05 precedent)</span>
+λ_low  = <span class="fn">0.50</span>
+
+<span class="cm">0.960 ≥ 0.80 → CONFIRMED</span>
+<span class="cm">Machine-trusted. No crosscheck needed.</span>
+<span class="cm">→ Written to full_review_queue.json</span></div>`},
+
+  // ── MEMORY ──
+  m1:{ title:'FAISS Precedent Embedding', stage:'Precedent Memory',
+    input:'<code>PrecedentRecord</code>: packet_id, reviewer_name, execution_logic, human_correction_note, timestamp.',
+    output:'384-dimensional L2-normalised float32 vector added to <code>IndexFlatL2</code>, plus a JSON manifest entry.',
+    mechanics:`<strong>Composite embedding</strong>: the concatenated string <code>"EXECUTION LOGIC:\\n{code}\\n\\nHUMAN CORRECTION:\\n{note}"</code> is embedded using <code>all-MiniLM-L6-v2</code> (384 dimensions, CPU-only, ~90MB). Normalising with L2 makes the index behave like cosine similarity. The FAISS index and JSON manifest are kept in sync — an <code>ntotal == len(records)</code> integrity check runs on load.`,
+    tech:'<span class="chip chip-teal">FAISS IndexFlatL2</span> <span class="chip chip-violet">sentence-transformers all-MiniLM-L6-v2</span> <span class="chip chip-amber">384-dim CPU</span>',
+    example:`<div class="code-block"><span class="cm"># Fedi's correction is embedded as:</span>
+composite = <span class="str">"EXECUTION LOGIC:\\n"</span>
+           + <span class="str">"STATUS_MAP.get(code, True)\\n\\n"</span>
+           + <span class="str">"HUMAN CORRECTION:\\n"</span>
+           + <span class="str">"Dormant accounts (code='D') are EXEMPT..."</span>
+vector = encoder.encode(composite)  <span class="cm"># shape (1, 384)</span>
+index.add(vector)  <span class="cm"># O(1) FAISS insert</span></div>`},
+
+  m2:{ title:'AI Conflict Detection', stage:'Precedent Memory',
+    input:'Proposed correction text + its execution logic.',
+    output:'<code>{ has_conflict: bool, conflict_reason: str }</code>',
+    mechanics:`<strong>Two-stage process.</strong> First, FAISS retrieves the top-3 most semantically similar past corrections. Second, the AI (Tier 1 gateway) is given a strict prompt: "Does the proposed correction logically contradict any past correction? A contradiction exists when the proposed rule produces the <em>opposite business outcome</em> for the same scenario." The AI never sees the embeddings — it reasons on the text. This avoids false positives where similar-topic rules aren't actually contradictions.`,
+    tech:`<span class="tier t1">Tier 1 — NVIDIA NIM</span> <span class="chip chip-teal">FAISS k-NN retrieve</span> <span class="chip chip-violet">Pydantic ConflictCheckResult</span>`,
+    example:`<div class="code-block"><span class="cm"># Alex proposes: "Charge dormant accounts $12.00"</span>
+<span class="cm"># FAISS retrieves Fedi's correction (distance=0.12)</span>
+<span class="cm"># AI verdict:</span>
+has_conflict    = <span class="fn">True</span>
+conflict_reason = <span class="str">"Fedi's precedent states dormant accounts \
+are EXEMPT from fees. Alex's proposed rule \
+would charge them $12.00 — a direct \
+logical contradiction."</span>
+<span class="cm"># → Alex's correction is BLOCKED ⛔</span></div>`},
+
+  m3:{ title:'Calibration Curve', stage:'Precedent Memory & Dashboard',
+    input:'<code>accuracy_log.csv</code> rows: timestamp, calibrated_confidence, reflection_outcome, human_agreement_flag.',
+    output:'Interactive reliability diagram (calibration curve) with ECE metric.',
+    mechanics:`Predictions are binned into 10 equal-width deciles (50–60%, 60–70%…). For each bin, the mean stated confidence and mean observed human agreement rate are computed. <strong>ECE (Expected Calibration Error)</strong> = Σ (n_bin/N) × |mean_confidence - mean_agreement|. A well-calibrated system has ECE < 0.05. The curve proves that Stage B\'s Critique-Calibration step keeps the AI honest.`,
+    tech:'<span class="chip chip-teal">pandas</span> <span class="chip chip-violet">Plotly</span> <span class="chip chip-amber">Streamlit</span>',
+    example:`<div class="code-block"><span class="cm"># ECE formula:</span>
+ECE = Σ (n_b / N) × |acc_b − conf_b|
+    = <span class="fn">0.041</span>  <span class="cm"># → ✅ Well-calibrated</span>
+<span class="cm"># The AI's stated 96% confidence aligns with</span>
+<span class="cm"># ~96% observed human agreement in that bin.</span></div>`},
+
+  m4:{ title:'λ Threshold Simulator', stage:'Precedent Memory & Dashboard',
+    input:'Historical accuracy log + slider value λ ∈ [0.50, 1.00].',
+    output:'Three live metrics: Automation Rate, Risk Leakage, Analyst Hours Saved.',
+    mechanics:`<strong>Automation Rate</strong> = count(conf ≥ λ) / total. <strong>Risk Leakage</strong> = 1 - mean(human_agreement_flag) among auto-approved rows — the actual fraction of wrong verdicts that would slip through. <strong>Hours Saved</strong> = auto_n × 5min / 60. The full Pareto frontier is swept across all λ values to render a risk–automation trade-off chart. Clicking "Lock In" writes the new value to <code>.env</code> via <code>python-dotenv set_key()</code> — immediately rewiring Stage B\'s routing logic.`,
+    tech:'<span class="chip chip-amber">python-dotenv set_key()</span> <span class="chip chip-teal">Streamlit slider</span> <span class="chip chip-violet">Plotly Pareto chart</span>',
+    example:`<div class="code-block">λ = <span class="fn">0.82</span>
+<span class="cm">→ Automation Rate : 62% of anomalies auto-approved</span>
+<span class="cm">→ Risk Leakage   : 2.1% incorrect verdicts slip through</span>
+<span class="cm">→ Hours Saved    : 41h analyst time per batch</span>
+<span class="cm">→ Writes: STAGE_B_LAMBDA_THRESHOLD=0.82 to .env</span></div>`},
+
+  // ── HUMAN UI ──
+  u1:{ title:'Case Selector Sidebar', stage:'Human UI (Streamlit)',
+    input:'<code>full_review_queue.json</code> — Stage B verdict objects for packets that were not machine-trusted.',
+    output:'Interactive sidebar with pending anomaly list, verdict badges, confidence bars.',
+    mechanics:`The sidebar lists all packets in the review queue, colour-coded by reflection_outcome (🟢 CONFIRMED / 🟡 AMBIGUOUS / 🔴 FAILED). Clicking a packet resets all session state (simulation result, conflict check, resolution mode) and navigates to the 5-tab workspace for that specific anomaly. Resolved packets are removed from the queue file on save.`,
+    tech:'<span class="chip chip-amber">Streamlit session_state</span> <span class="chip chip-teal">st.button + st.rerun()</span>',
+    example:`<div class="code-block"><span class="cm"># Session state reset on new selection:</span>
+st.session_state.selected_packet_id = pid
+st.session_state.sim_logic          = <span class="fn">None</span>
+st.session_state.sim_result         = <span class="fn">None</span>
+st.session_state.conflict_result    = <span class="fn">None</span>
+st.session_state.resolution_mode    = <span class="fn">None</span></div>`},
+
+  u2:{ title:'Causal Graph Viewer', stage:'Human UI (Streamlit)',
+    input:'Suspect trace nodes + escalation_queue.json EvidencePacket.',
+    output:'Interactive directed acyclic graph with suspect nodes highlighted in red.',
+    mechanics:`<code>streamlit-agraph</code> renders the DAG using a physics-based layout. Source node (Legacy DB2) in blue, transformation nodes in amber/red based on suspect status, target node (Snowflake column) in green. Clicking a node in the graph highlights it. The legend table below shows node metadata (intent, owner team, data sensitivity). This gives the reviewer a visual understanding of the causal path before diving into the code.`,
+    tech:'<span class="chip chip-teal">streamlit-agraph</span> <span class="chip chip-violet">Physics layout</span> <span class="chip chip-rose">Suspect nodes = red</span>',
+    example:`<div class="code-block">Node: map_status_flags  🔴 CULPRIT
+  Intent  : Map legacy status codes to is_active
+  Owner   : core-etl-team
+  Sensitivity: HIGH (SOX_COMPLIANT)</div>`},
+
+  u3:{ title:'What-If Simulation Sandbox', stage:'Human UI (Streamlit)',
+    input:'Suspect node\'s <code>execution_logic</code> + legacy row for the flagged account.',
+    output:'Three-column diff: Original Flawed → Simulated Output → Expected Target.',
+    mechanics:`The reviewer edits the execution_logic in a <code>st.text_area</code> and clicks "Simulate Fix". This calls the exact same <code>evaluate_sandbox()</code> function from Stage A — running the proposed fix inside the same restricted Python sandbox against the real legacy row for that account. The output column\'s before/after values are shown with a pass/fail indicator. This lets the reviewer <em>prove</em> their fix is correct before committing it.`,
+    tech:'<span class="chip chip-amber">gatekeeper.evaluate_sandbox()</span> <span class="chip chip-teal">st.metric deltas</span> <span class="chip chip-violet">st.text_area code editor</span>',
+    example:`<div class="code-block"><span class="cm"># Reviewer edits to fix the STATUS_MAP:</span>
+STATUS_MAP = {<span class="str">'A'</span>: <span class="fn">True</span>, <span class="str">'C'</span>: <span class="fn">False</span>, <span class="str">'D'</span>: <span class="fn">False</span>}
+is_active  = STATUS_MAP.get(account_status_code, <span class="fn">True</span>)
+<span class="cm"># Simulation result for 'D':</span>
+Simulated: <span class="fn">False</span>  ← Expected: <span class="fn">False</span>  ✅ MATCH</div>`},
+
+  u4:{ title:'Resolution & Self-Healing Override', stage:'Human UI (Streamlit)',
+    input:'Reviewer action: Confirm AI Verdict or Override/Correct.',
+    output:'PrecedentRecord saved to FAISS memory. Packet removed from review queue.',
+    mechanics:`<strong>Confirm</strong>: saves a PrecedentRecord with "reviewer agrees with AI verdict" and removes the packet. <strong>Override</strong>: the reviewer types their correction text → "Check for Conflicts" is clicked → the FAISS conflict detector runs → if <code>has_conflict=True</code>, an ⛔ warning shows with a Force Override checkbox requiring explicit acknowledgment. On save, <code>PrecedentMemory.save_precedent()</code> embeds the correction into FAISS and persists both the index and JSON manifest to disk.`,
+    tech:`<span class="chip chip-green">PrecedentMemory.save_precedent()</span> <span class="chip chip-rose">check_for_conflict()</span> <span class="chip chip-teal">FAISS persist</span>`,
+    example:`<div class="code-block"><span class="cm"># Fedi confirms the AI verdict:</span>
+record = PrecedentRecord(
+  packet_id             = <span class="str">"PKT-DORMANT-001"</span>,
+  reviewer_name         = <span class="str">"Fedi"</span>,
+  human_correction_note = <span class="str">"AI correct. status_code='D' \
+must map to is_active=False per PRECEDENT-042."</span>
+)
+memory.save_precedent(record)  <span class="cm"># → FAISS index updated</span></div>`},
+};
+
+// ═══════════════════════════ STATE ═══════════════════════════════════
+
+let activeMacro = null;
+
+// ═══════════════════════════ RENDER MACRO ════════════════════════════
+
+function renderMacro() {
+  const row = document.getElementById('macro-row');
+  row.innerHTML = '';
+  MACRO.forEach((node, i) => {
+    // Arrow
+    if (i > 0) {
+      const arr = document.createElement('div');
+      arr.className = 'arrow-connector';
+      arr.innerHTML = '<div class="arrow-line"></div>';
+      row.appendChild(arr);
+    }
+    // Node
+    const el = document.createElement('div');
+    el.className = 'macro-node' + (activeMacro === node.id ? ' active' : '');
+    el.dataset.id = node.id;
+    el.innerHTML = `
+      <div class="node-inner">
+        <div style="font-size:1.6rem;margin-bottom:6px;">${node.icon}</div>
+        <div style="font-size:10px;font-weight:700;color:${node.accent};letter-spacing:.06em;margin-bottom:4px;">${node.num}</div>
+        <div style="font-size:13px;font-weight:700;color:#E2E8F0;line-height:1.3;">${node.title}</div>
+        <div style="font-size:10px;color:#64748B;margin-top:4px;">${node.sub}</div>
+      </div>`;
+    el.addEventListener('click', () => toggleMacro(node));
+    row.appendChild(el);
+  });
+}
+
+function toggleMacro(node) {
+  const container = document.getElementById('micro-container');
+  if (activeMacro === node.id) {
+    activeMacro = null;
+    container.classList.remove('open');
+    setTimeout(() => renderMacro(), 200);
+    return;
+  }
+  activeMacro = node.id;
+  renderMacro();
+  renderMicro(node);
+  container.classList.add('open');
+  container.scrollIntoView({ behavior:'smooth', block:'nearest' });
+}
+
+// ═══════════════════════════ RENDER MICRO ════════════════════════════
+
+function renderMicro(node) {
+  document.getElementById('micro-label').textContent =
+    `↳ ${node.title} — Internal Workflow (click a step for details)`;
+  const row = document.getElementById('micro-row');
+  row.innerHTML = '';
+  node.micro.forEach((step, i) => {
+    if (i > 0) {
+      const arr = document.createElement('div');
+      arr.className = 'arrow-connector';
+      arr.innerHTML = '<div class="arrow-line" style="width:20px;"></div>';
+      row.appendChild(arr);
+    }
+    const el = document.createElement('div');
+    el.className = 'micro-node';
+    el.style.setProperty('--accent', node.accent);
+    el.innerHTML = `
+      <div class="step-num" style="background:${node.accent}22;color:${node.accent};">${step.num}</div>
+      <div style="font-size:12px;font-weight:700;color:#E2E8F0;line-height:1.3;">${step.label}</div>
+      <div style="font-size:10px;color:#64748B;margin-top:4px;">${step.desc}</div>`;
+    el.addEventListener('click', () => openModal(step.id));
+    row.appendChild(el);
+  });
+}
+
+// ═══════════════════════════ MODAL ═══════════════════════════════════
+
+function openModal(stepId) {
+  const d = MODALS[stepId];
+  if (!d) return;
+  const box = document.getElementById('modal-content');
+  box.innerHTML = `
+    <div style="display:flex;align-items:center;gap:10px;margin-bottom:24px;padding-bottom:18px;border-bottom:1px solid rgba(6,182,212,0.15);">
+      <div>
+        <div style="font-size:10px;font-weight:700;letter-spacing:.1em;text-transform:uppercase;color:var(--teal);margin-bottom:4px;">${d.stage}</div>
+        <h2 style="font-size:1.4rem;font-weight:800;">${d.title}</h2>
+      </div>
+    </div>
+    <div class="modal-section">
+      <div class="modal-label">📥 Input</div>
+      <p style="color:#CBD5E1;font-size:0.9rem;line-height:1.7;">${d.input}</p>
+    </div>
+    <div class="modal-section">
+      <div class="modal-label">📤 Output</div>
+      <p style="color:#CBD5E1;font-size:0.9rem;line-height:1.7;">${d.output}</p>
+    </div>
+    <div class="modal-section">
+      <div class="modal-label">⚙️ Mechanics & Innovation</div>
+      <p style="color:#CBD5E1;font-size:0.9rem;line-height:1.8;">${d.mechanics}</p>
+    </div>
+    <div class="modal-section">
+      <div class="modal-label">🔧 Tech Stack</div>
+      <div>${d.tech}</div>
+    </div>
+    <div class="modal-section">
+      <div class="modal-label">🧪 Concrete Example — Dormant Account $12 Fee</div>
+      ${d.example}
+    </div>`;
+  document.getElementById('modal-overlay').classList.add('open');
+  document.body.style.overflow = 'hidden';
+}
+
+function closeModal(e) {
+  if (e.target === document.getElementById('modal-overlay')) closeModalBtn();
+}
+function closeModalBtn() {
+  document.getElementById('modal-overlay').classList.remove('open');
+  document.body.style.overflow = '';
+}
+document.addEventListener('keydown', e => { if (e.key === 'Escape') closeModalBtn(); });
+
+// ═══════════════════════════ λ SLIDER ════════════════════════════════
+
+document.getElementById('lam-slider').addEventListener('input', function() {
+  const lam = this.value / 100;
+  document.getElementById('lam-val').textContent = `λ = ${lam.toFixed(2)}`;
+  // Simulate metrics (illustrative curve)
+  const auto = Math.max(0, Math.min(1, 1.15 - lam * 1.15));
+  const risk = Math.max(0, 0.25 - lam * 0.22);
+  const hours = Math.round(auto * 66);
+  document.getElementById('m-auto').textContent  = `${(auto*100).toFixed(0)}%`;
+  document.getElementById('m-risk').textContent  = `${(risk*100).toFixed(1)}%`;
+  document.getElementById('m-hours').textContent = `${hours}h`;
+});
+
+// ═════════════════════════ INIT ══════════════════════════════════════
+renderMacro();
+</script>
+
+<!-- ═══════════════════════════ FOOTER ══════════════════════════════ -->
+<footer style="background:#0B1120;border-top:1px solid rgba(6,182,212,0.1);padding:32px 24px;text-align:center;">
+  <div style="font-size:0.8rem;color:#334155;">
+    AEGIS Sentinel MVP &nbsp;·&nbsp; 6 Pipeline Stages &nbsp;·&nbsp; 3-Tier AI Cascade &nbsp;·&nbsp; FAISS Precedent Memory &nbsp;·&nbsp; Statistical Calibration
+  </div>
+</footer>
+
+</body>
+</html>

@@ -1,0 +1,4 @@
+timestamp,packet_id,column_flagged,reflection_outcome,trusted,calibrated_confidence,agreement_rate,critique_adjustment,lambda_threshold,tiers_used,primary_model_id,crosschecks,processing_time_s
+2026-07-16T14:40:35.004+00:00,PKT-000001,is_active,CONFIRMED,True,1.0000,0.6670,+0.2000,0.8000,1,nvidia/nemotron-3-super-120b-a12b,0,209.75
+2026-07-16T14:44:00.620+00:00,PKT-000003,is_active,CONFIRMED,True,0.8600,1.0000,+0.0000,0.8000,1,nvidia/nemotron-3-super-120b-a12b,0,108.29
+2026-07-16T14:47:38.239+00:00,PKT-000002,is_active,CONFIRMED,True,1.0000,0.6670,+0.3000,0.8000,1,nvidia/nemotron-3-super-120b-a12b,0,103.64

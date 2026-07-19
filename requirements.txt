@@ -6,3 +6,7 @@ pydantic>=2.7,<3
 openai
 tenacity
 python-dotenv
+
+# Phase 5 — Precedent Memory (RAG vector store)
+faiss-cpu
+sentence-transformers
