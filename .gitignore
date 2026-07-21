@@ -37,6 +37,7 @@ data/stage_b_checkpoint.json
 
 # ── FAISS binary index ────────────────────────────────────────────────────────
 data/memory/*.faiss
+data/memory/.model_cache/
 
 # ── Pytest / coverage ─────────────────────────────────────────────────────────
 .pytest_cache/

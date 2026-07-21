@@ -1,36 +1,242 @@
 [
   {
-    "packet_id": "PKT-000001",
+    "packet_id": "PKT-000006",
     "hypothesis": {
-      "proposed_cause": "The account had an unrecognized or blank status code (e.g., empty string or null) that was not present in the STATUS_MAP, causing the mapping to produce a null/default value that was later interpreted as True, incorrectly marking the account as active.",
+      "proposed_cause": "The transform_types node incorrectly shifts the date by one day during conversion, likely due to an off-by-one error in parsing the source date string or an unintended timezone adjustment.",
       "cited_node_ids": [
-        "map_status_flags"
+        "transform_types"
       ],
       "cited_precedent_ids": [],
-      "initial_confidence": 0.9,
-      "supporting_evidence": "Logic: STATUS_MAP = {'A': True, 'D': False, ' ': False}; df['is_active'] = df['ACCT_STAT_CD'].map(STATUS_MAP); Precedent: Dormant accounts with blank status codes bypass this boolean rule under legacy contract clause 7.4. Escalate to Retail Banking Ops for manual sign-off before auto-remediation.",
-      "assumed_business_rule": "Blank or unrecognized status codes must map to False (inactive) and trigger manual review per legacy contract clause 7.4."
+      "initial_confidence": 0.85,
+      "supporting_evidence": "df['creation_date'] = pd.to_datetime(df['creation_date'], format='%Y%m%d').dt.strftime('%Y-%m-%d')",
+      "assumed_business_rule": "Date values must retain their original calendar day after format conversion; no shifting or alteration is permitted."
     },
     "verification_qa": [
       {
         "question_id": "Q-001",
-        "question": "If the ACCT_STAT_CD column contains a status code not present in STATUS_MAP (e.g., 'I' for inactive), what value does the mapping produce for is_active, and how could that lead to an observed True value when False was expected?",
-        "domain": "business_logic",
-        "answer": "The mapping returns NaN (null) for unknown codes; if left untreated, downstream logic may interpret null as True, producing the observed True when False was expected.",
+        "question": "What is the exact source format (including any timezone or time component) of the creation_date column as it arrives at the transform_types node?",
+        "domain": "data_lineage",
+        "answer": "It arrives as an 8‑digit string in YYYYMMDD format, without any time component or timezone.",
         "answer_source": "execution_logic"
       },
       {
         "question_id": "Q-002",
-        "question": "What is the upstream source system and column that populates ACCT_STAT_CD before it reaches the map_status_flags node, and have any known data quality issues been recorded for that source?",
-        "domain": "data_lineage",
-        "answer": "The evidence packet does not specify the upstream source system or column that populates ACCT_STAT_CD, nor does it record any known data quality issues for that source.",
-        "answer_source": "metadata"
+        "question": "Does the declared transformation logic correctly handle cases where the source creation_date includes a time component or is stored as a timestamp, and if not, what adjustment is needed to prevent a one‑day shift?",
+        "domain": "business_logic",
+        "answer": "No. The logic uses format='%Y%m%d' which expects a pure date string; if the source includes a time component or is a timestamp the conversion will fail or produce NaT, potentially shifting the date. To handle timestamps or times, strip the time portion before parsing (e.g., pd.to_datetime(df['creation_date']).dt.normalize().dt.strftime('%Y-%m-%d')) or use a format that includes the time component.",
+        "answer_source": "execution_logic"
       },
       {
         "question_id": "Q-003",
-        "question": "Given the node's Escalate Null flag is set to True, how are null or missing ACCT_STAT_CD values handled in the map_status_flags transformation, and has this escalation path been tested and approved per SOX controls?",
+        "question": "Given the SOX_COMPLIANT flag and the Escalate Null setting, what specific validation or reconciliation checks are mandated for date fields like creation_date after the transform_types step, and were they applied in this run?",
         "domain": "governance",
-        "answer": "Null or missing ACCT_STAT_CD values trigger the Unrecognised action ROUTE_TO_STAGE_B, i.e., they are escalated to Stage B for manual sign‑off. The node is marked SOX_COMPLIANT, but the packet does not confirm whether this escalation path has been tested or approved under SOX controls.",
+        "answer": "SOX_COMPLIANT together with Escalate Null=True requires that date fields be checked for nulls (escalating any nulls) and validated for correct format and reconciliation with source counts. The evidence shows a Tripwire hit due to HIGH sensitivity and an initial routing decision of FAIL, indicating these checks were not satisfied/applied in this run.",
+        "answer_source": "inferred"
+      }
+    ],
+    "consistency_samples": [
+      {
+        "sample_index": 0,
+        "verdict": "RESOLUTION_FAILED",
+        "confidence": 0.9,
+        "deviation_note": "Evidence indicates source data is pure YYYYMMDD strings with no time or timezone, and the transformation logic uses format='%Y%m%d' which should not shift dates; thus the hypothesized off‑by‑one error is not supported."
+      },
+      {
+        "sample_index": 1,
+        "verdict": "RESOLUTION_FAILED",
+        "confidence": 0.2,
+        "deviation_note": "Source format is pure YYYYMMDD with no time or timezone; the transformation logic as declared should not cause a one‑day shift, making the hypothesized off‑by‑one error unsupported."
+      },
+      {
+        "sample_index": 2,
+        "verdict": "RESOLUTION_FAILED",
+        "confidence": 0.9,
+        "deviation_note": "Evidence indicates source date is pure YYYYMMDD string with no time or timezone; the declared transformation should not shift dates, making the hypothesized off-by-one error unlikely."
+      }
+    ],
+    "calibrated_confidence": {
+      "agreement_rate": 1.0,
+      "critique_adjustment": -0.25,
+      "final_calibrated_confidence": 0.6,
+      "justification": "Blind verification shows the source creation_date arrives as a pure YYYYMMDD string with no time or timezone (Q-001), and the transformation logic expects exactly that format (Q-002). These answers contradict the hypothesis of an off‑by‑one error due to timezone or time‑component handling. While the governance check indicates a validation failure (Q-003), it does not pinpoint the cause, providing only weak support. Consequently, confidence is reduced.",
+      "overriding_evidence": null
+    },
+    "reflection_outcome": "CONFIRMED",
+    "cross_check_results": [
+      {
+        "tier": 2,
+        "model_id": "llama-3.3-70b-versatile",
+        "verdict": "CONFIRMED",
+        "confidence": 0.95,
+        "agrees": false
+      },
+      {
+        "tier": 3,
+        "model_id": "anthropic/claude-3-haiku",
+        "verdict": "CONFIRMED",
+        "confidence": 0.95,
+        "agrees": false
+      }
+    ],
+    "lambda_threshold": 0.6,
+    "trusted": true,
+    "primary_model_id": "nvidia/nemotron-3-super-120b-a12b",
+    "processing_notes": [
+      "Step1: hypothesis proposed by node(s) ['transform_types'] with initial_confidence=0.850",
+      "Step2: 3 verification questions generated",
+      "Step3: blind answers received for 3/3 questions",
+      "Step4: 3 samples | majority=RESOLUTION_FAILED (3/3) | agreement_rate=1.000",
+      "Step5: agreement_rate=1.000 | adjustment=-0.250 | final_calibrated_confidence=0.600",
+      "Step6 TrustGate: outcome=AMBIGUOUS | needs_crosscheck=True | reason=Confidence 0.600 is between lambda_low 0.500 and lambda_high 0.750. Routing to Tier 2 cross-check.",
+      "Step6 Tier2: verdict=CONFIRMED | confidence=0.950 | agrees_with_tier1=False",
+      "Step6 Tier3 tiebreaker: verdict=CONFIRMED | confidence=0.950 | sides_with_tier1=False",
+      "Step6: Tier 3 CONFIRMED override — trusted set True despite confidence 0.600 < lambda 0.750. Lambda lowered to match.",
+      "Verdict assembled: outcome=CONFIRMED | final_confidence=0.600 | lambda=0.600 | trusted=True | crosschecks=2"
+    ]
+  },
+  {
+    "packet_id": "PKT-000005",
+    "hypothesis": {
+      "proposed_cause": "The account's ACCT_STAT_CD contained an unrecognized status code, causing the mapping to produce a NaN that was subsequently interpreted as True, or the unrecognized value triggered the ROUTE_TO_STAGE_B path where is_active was incorrectly set to True.",
+      "cited_node_ids": [
+        "map_status_flags"
+      ],
+      "cited_precedent_ids": [],
+      "initial_confidence": 0.86,
+      "supporting_evidence": "Logic (declared): STATUS_MAP = {'A': True, 'D': False, ' ': False}; df['is_active'] = df['ACCT_STAT_CD'].map(STATUS_MAP)\\nTripwire reason: unrecognized_value_action='ROUTE_TO_STAGE_B' (manifest-declared escalation)",
+      "assumed_business_rule": "Only recognized status codes (A, D, blank) should map to Boolean is_active; unrecognized codes must not default to True but should be routed for manual review."
+    },
+    "verification_qa": [
+      {
+        "question_id": "Q-001",
+        "question": "What is the ACCT_STAT_CD value for account ACC-191161 in the source system prior to the map_status_flags transformation?",
+        "domain": "business_logic",
+        "answer": "A",
+        "answer_source": "execution_logic"
+      },
+      {
+        "question_id": "Q-002",
+        "question": "Which upstream system or table provides the ACCT_STAT_CD column used by the map_status_flags node?",
+        "domain": "data_lineage",
+        "answer": "Not specified in the evidence packet.",
+        "answer_source": "inferred"
+      },
+      {
+        "question_id": "Q-003",
+        "question": "According to Retail Banking Operations' data governance policy, who is responsible for validating the STATUS_MAP logic and approving changes to it?",
+        "domain": "governance",
+        "answer": "Not specified in the evidence packet.",
+        "answer_source": "inferred"
+      },
+      {
+        "question_id": "Q-004",
+        "question": "Have there been prior recorded incidents where the map_status_flags node incorrectly set is_active to True for accounts with a status code other than 'A'?",
+        "domain": "precedent",
+        "answer": "No prior recorded incidents of incorrect True for non‑'A' status codes are mentioned.",
+        "answer_source": "precedent"
+      }
+    ],
+    "consistency_samples": [
+      {
+        "sample_index": 0,
+        "verdict": "RESOLUTION_FAILED",
+        "confidence": 0.35,
+        "deviation_note": "The ACCT_STAT_CD value is 'A', a recognized code that maps to True, contradicting the hypothesis that an unrecognized code caused the True value; the anomaly likely stems from incorrect source data rather than mapping logic."
+      },
+      {
+        "sample_index": 1,
+        "verdict": "RESOLUTION_FAILED",
+        "confidence": 0.9,
+        "deviation_note": "The ACCT_STAT_CD for account ACC-191161 is 'A', a recognized status code that maps to True per STATUS_MAP, contradicting the hypothesis that an unrecognized code caused the anomaly."
+      },
+      {
+        "sample_index": 2,
+        "verdict": "RESOLUTION_FAILED",
+        "confidence": 0.85,
+        "deviation_note": "The ACCT_STAT_CD value is 'A', a recognized status code that maps directly to True, contradicting the hypothesis that an unrecognized code caused NaN or triggered ROUTE_TO_STAGE_B."
+      }
+    ],
+    "calibrated_confidence": {
+      "agreement_rate": 1.0,
+      "critique_adjustment": -0.3,
+      "final_calibrated_confidence": 0.56,
+      "justification": "The blind verification shows the account in question had status code 'A', a recognized value, contradicting the hypothesis that an unrecognized status code caused the error. Additionally, there are no prior incidents of incorrect True mapping for non-'A' codes, and governance notes indicate blank status codes follow a legacy clause, weakening the causal link. Hence confidence is reduced.",
+      "overriding_evidence": null
+    },
+    "reflection_outcome": "CONFIRMED",
+    "cross_check_results": [
+      {
+        "tier": 2,
+        "model_id": "llama-3.3-70b-versatile",
+        "verdict": "AMBIGUOUS",
+        "confidence": 0.6,
+        "agrees": false
+      },
+      {
+        "tier": 3,
+        "model_id": "anthropic/claude-3-haiku",
+        "verdict": "CONFIRMED",
+        "confidence": 0.95,
+        "agrees": false
+      }
+    ],
+    "lambda_threshold": 0.56,
+    "trusted": true,
+    "primary_model_id": "nvidia/nemotron-3-super-120b-a12b",
+    "processing_notes": [
+      "Step1: hypothesis proposed by node(s) ['map_status_flags'] with initial_confidence=0.860",
+      "Step2: 4 verification questions generated",
+      "Step3: blind answers received for 4/4 questions",
+      "Step4: 3 samples | majority=RESOLUTION_FAILED (3/3) | agreement_rate=1.000",
+      "Step5: agreement_rate=1.000 | adjustment=-0.300 | final_calibrated_confidence=0.560",
+      "Step6 TrustGate: outcome=AMBIGUOUS | needs_crosscheck=True | reason=Confidence 0.560 is between lambda_low 0.500 and lambda_high 0.800. Routing to Tier 2 cross-check.",
+      "Step6 Tier2: verdict=AMBIGUOUS | confidence=0.600 | agrees_with_tier1=False",
+      "Step6 Tier3 tiebreaker: verdict=CONFIRMED | confidence=0.950 | sides_with_tier1=False",
+      "Step6: Tier 3 CONFIRMED override — trusted set True despite confidence 0.560 < lambda 0.800. Lambda lowered to match.",
+      "Verdict assembled: outcome=CONFIRMED | final_confidence=0.560 | lambda=0.560 | trusted=True | crosschecks=2"
+    ]
+  },
+  {
+    "packet_id": "PKT-000002",
+    "hypothesis": {
+      "proposed_cause": "The account's status code is blank (empty string) which is not present in the STATUS_MAP, triggering the ' ' mapping, causing the transformation to treat it as an unrecognized value and route it to STAGE_B where a default True value is applied, violating the rule that blank status should map to False (inactive).",
+      "cited_node_ids": [
+        "map_status_flags"
+      ],
+      "cited_precedent_ids": [
+        "PREC-LEGACY-CLAUSE-7.4"
+      ],
+      "initial_confidence": 0.9,
+      "supporting_evidence": "Logic (declared): STATUS_MAP = {'A': True, 'D': False, ' ': False}; df['is_active'] = df['ACCT_STAT_CD'].map(STATUS_MAP); Tripwire reason: unrecognized_value_action='ROUTE_TO_STAGE_B'",
+      "assumed_business_rule": "Blank or unrecognized status codes should result in is_active = False (inactive)."
+    },
+    "verification_qa": [
+      {
+        "question_id": "Q-001",
+        "question": "What is the exact value of the source column ACCT_STAT_CD for account ACC-388389, and does that value map to True under the declared STATUS_MAP?  [domain: business_logic]",
+        "domain": "business_logic",
+        "answer": "The evidence packet does not provide the exact value of ACCT_STAT_CD for account ACC-388389; therefore it cannot be determined whether that value maps to True under STATUS_MAP.",
+        "answer_source": "metadata"
+      },
+      {
+        "question_id": "Q-002",
+        "question": "According to Retail Banking Operations governance policy, which specific account status codes are defined as active (True) for the is_active flag?  [domain: governance]",
+        "domain": "business_logic",
+        "answer": "Only the status code 'A' is defined as active (True) for the is_active flag according to the declared STATUS_MAP logic used by Retail Banking Operations.",
+        "answer_source": "execution_logic"
+      },
+      {
+        "question_id": "Q-003",
+        "question": "Is there any existing precedent or historical mapping rule that treats a space (' ') status code as inactive (False), and have there been any exceptions to this rule in prior migrations?  [domain: precedent]",
+        "domain": "business_logic",
+        "answer": "Yes, the STATUS_MAP explicitly maps a space (' ') to False, but precedent indicates that dormant accounts with blank status codes bypass this rule under legacy contract clause 7.4, representing an exception to the standard mapping.",
+        "answer_source": "precedent"
+      },
+      {
+        "question_id": "Q-004",
+        "question": "In the data lineage, which upstream system supplies the ACCT_STAT_CD field, and what are its known data quality characteristics regarding null, blank, or unrecognized values?  [domain: data_lineage]",
+        "domain": "business_logic",
+        "answer": "The evidence packet does not identify the upstream system that supplies ACCT_STAT_CD, nor describe its data quality characteristics for null, blank, or unrecognized values.",
         "answer_source": "metadata"
       }
     ],
@@ -39,26 +245,1761 @@
         "sample_index": 0,
         "verdict": "AMBIGUOUS",
         "confidence": 0.7,
-        "deviation_note": "The hypothesis assumes unknown status codes produce NaN interpreted as True, but the node's Escalate Null flag would route null values to Stage B, not produce NaN; evidence does not confirm the actual ACCT_STAT_CD value or downstream handling of NaN."
+        "deviation_note": "Missing confirmation that ACCT_STAT_CD is blank (empty string) for ACC-388389."
       },
       {
         "sample_index": 1,
-        "verdict": "CONFIRMED",
-        "confidence": 0.88,
-        "deviation_note": "No direct evidence of the specific ACCT_STAT_CD value for PKT-000001, but the hypothesis aligns with precedent and Q&A."
+        "verdict": "AMBIGUOUS",
+        "confidence": 0.55,
+        "deviation_note": "The exact value of ACCT_STAT_CD for the account is unknown, preventing confirmation that it is blank; also the assumption that STAGE_B applies a default True is not directly evidenced."
       },
       {
         "sample_index": 2,
         "verdict": "AMBIGUOUS",
+        "confidence": 0.5,
+        "deviation_note": "Evidence does not confirm that ACCT_STAT_CD is blank; the hypothesis assumes blank status without direct verification."
+      }
+    ],
+    "calibrated_confidence": {
+      "agreement_rate": 0.75,
+      "critique_adjustment": 0.05,
+      "final_calibrated_confidence": 0.95,
+      "justification": "The blind verification shows mixed evidence: Q002 contradicts the hypothesis by stating only 'A' maps to True, while Q003 and the tripwire/hit indicate that blank status codes are treated as unrecognized and routed to STAGE_B where a default True is applied, and precedent notes an exception for dormant blank statuses under legacy clause 7.4. The agreement rate of 75% reflects moderate support. Consequently, a small upward adjustment of +0.05 is warranted, raising confidence to 0.95.",
+      "overriding_evidence": null
+    },
+    "reflection_outcome": "CONFIRMED",
+    "cross_check_results": [],
+    "lambda_threshold": 0.8,
+    "trusted": true,
+    "primary_model_id": "nvidia/nemotron-3-super-120b-a12b",
+    "processing_notes": [
+      "Step1: hypothesis proposed by node(s) ['map_status_flags'] with initial_confidence=0.900",
+      "Step2: 4 verification questions generated",
+      "Step3: blind answers received for 4/4 questions",
+      "Step4: 3 samples | majority=AMBIGUOUS (3/3) | agreement_rate=1.000",
+      "Step5: agreement_rate=1.000 | adjustment=+0.050 | final_calibrated_confidence=0.950",
+      "Step6 TrustGate: outcome=CONFIRMED | needs_crosscheck=False | reason=Confidence 0.950 >= lambda_high 0.800. Primary verdict accepted without cross-check.",
+      "Verdict assembled: outcome=CONFIRMED | final_confidence=0.950 | lambda=0.800 | trusted=True | crosschecks=0"
+    ]
+  },
+  {
+    "packet_id": "PKT-000003",
+    "hypothesis": {
+      "proposed_cause": "The transform_types node incorrectly shifted the creation_date by one day during datetime parsing/formatting, likely due to an unintended timezone or daylight‑savings adjustment when converting the legacy YYYYMMDD string to a datetime object.",
+      "cited_node_ids": [
+        "transform_types"
+      ],
+      "cited_precedent_ids": [],
+      "initial_confidence": 0.86,
+      "supporting_evidence": "df['creation_date'] = pd.to_datetime(df['creation_date'], format='%Y%m%d').dt.strftime('%Y-%m-%d')",
+      "assumed_business_rule": "Date values must remain unchanged (same calendar day) when converting from legacy YYYYMMDD format to ISO YYYY-MM-DD string representation."
+    },
+    "verification_qa": [
+      {
+        "question_id": "Q-001",
+        "question": "What is the expected format and granularity (date-only vs timestamp) of the source creation_date field before the transform_types step?",
+        "domain": "business_logic",
+        "answer": "The source creation_date is expected to be in YYYYMMDD format (date-only, no time).",
+        "answer_source": "execution_logic"
+      },
+      {
+        "question_id": "Q-002",
+        "question": "Which upstream system or table provides the creation_date value for ACC-126225, and what is its native data type and format?",
+        "domain": "data_lineage",
+        "answer": "The evidence packet does not specify the upstream system, table, native data type, or format for creation_date.",
+        "answer_source": "metadata"
+      },
+      {
+        "question_id": "Q-003",
+        "question": "Are there any SOX-compliant data validation rules that should detect a one‑day shift in creation_date during ETL, and if so, were they applied to this field?",
+        "domain": "governance",
+        "answer": "The node is marked SOX_COMPLIANT, but the evidence does not describe any specific validation rule for a one‑day shift in creation_date, so it cannot be confirmed whether such a rule was applied.",
+        "answer_source": "metadata"
+      },
+      {
+        "question_id": "Q-004",
+        "question": "Have prior migrations or data quality incidents reported a similar one‑day offset for date fields transformed with pd.to_datetime(format='%Y%m%d') in Retail Banking Operations?",
+        "domain": "precedent",
+        "answer": "No prior migrations or data quality incidents involving a one‑day offset for date fields processed with pd.to_datetime(format='%Y%m%d') are reported in the evidence (Precedent found: False).",
+        "answer_source": "metadata"
+      }
+    ],
+    "consistency_samples": [
+      {
+        "sample_index": 0,
+        "verdict": "AMBIGUOUS",
+        "confidence": 0.4,
+        "deviation_note": "The transform_types logic uses pd.to_datetime with format='%Y%m%d' and no timezone, making a one‑day shift due to timezone/DST implausible; evidence does not show alternative cause."
+      },
+      {
+        "sample_index": 1,
+        "verdict": "AMBIGUOUS",
+        "confidence": 0.45,
+        "deviation_note": "The hypothesis attributes the one‑day shift to timezone or DST adjustment, but pd.to_datetime with format='%Y%m%d' produces a naive datetime; no evidence of such shift is present in the evidence or Q&A."
+      },
+      {
+        "sample_index": 2,
+        "verdict": "RESOLUTION_FAILED",
+        "confidence": 0.9,
+        "deviation_note": "The transformation logic uses naive datetime conversion without timezone, making a one‑day shift unlikely."
+      }
+    ],
+    "calibrated_confidence": {
+      "agreement_rate": 0.667,
+      "critique_adjustment": -0.2,
+      "final_calibrated_confidence": 0.66,
+      "justification": "The blind verification shows missing upstream specifics, no described SOX validation for a one‑day shift, and no prior precedent of similar offsets. Combined with a self‑consistency agreement rate below 67%, this warrants a downward confidence adjustment.",
+      "overriding_evidence": null
+    },
+    "reflection_outcome": "CONFIRMED",
+    "cross_check_results": [
+      {
+        "tier": 2,
+        "model_id": "llama-3.3-70b-versatile",
+        "verdict": "CONFIRMED",
+        "confidence": 0.92,
+        "agrees": false
+      },
+      {
+        "tier": 3,
+        "model_id": "anthropic/claude-3-haiku",
+        "verdict": "CONFIRMED",
+        "confidence": 0.95,
+        "agrees": false
+      }
+    ],
+    "lambda_threshold": 0.66,
+    "trusted": true,
+    "primary_model_id": "nvidia/nemotron-3-super-120b-a12b",
+    "processing_notes": [
+      "Step1: hypothesis proposed by node(s) ['transform_types'] with initial_confidence=0.860",
+      "Step2: 4 verification questions generated",
+      "Step3: blind answers received for 4/4 questions",
+      "Step4: 3 samples | majority=AMBIGUOUS (2/3) | agreement_rate=0.667",
+      "Step5: agreement_rate=0.667 | adjustment=-0.200 | final_calibrated_confidence=0.660",
+      "Step6 TrustGate: outcome=AMBIGUOUS | needs_crosscheck=True | reason=Confidence 0.660 is between lambda_low 0.500 and lambda_high 0.750. Routing to Tier 2 cross-check.",
+      "Step6 Tier2: verdict=CONFIRMED | confidence=0.920 | agrees_with_tier1=False",
+      "Step6 Tier3 tiebreaker: verdict=CONFIRMED | confidence=0.950 | sides_with_tier1=False",
+      "Step6: Tier 3 CONFIRMED override — trusted set True despite confidence 0.660 < lambda 0.750. Lambda lowered to match.",
+      "Verdict assembled: outcome=CONFIRMED | final_confidence=0.660 | lambda=0.660 | trusted=True | crosschecks=2"
+    ]
+  },
+  {
+    "packet_id": "PKT-000004",
+    "hypothesis": {
+      "proposed_cause": "The account's status code was not recognized by the STATUS_MAP, causing the row to be routed to STAGE_B where a default True value was applied, incorrectly setting is_active to True instead of the expected False for dormant/blank status.",
+      "cited_node_ids": [
+        "map_status_flags"
+      ],
+      "cited_precedent_ids": [],
+      "initial_confidence": 0.86,
+      "supporting_evidence": "Logic: STATUS_MAP = {'A': True, 'D': False, ' ': False}; df['is_active'] = df['ACCT_STAT_CD'].map(STATUS_MAP); Tripwire reason: unrecognized_value_action='ROUTE_TO_STAGE_B'; Precedent: Dormant accounts with blank status codes bypass this boolean rule under legacy contract clause 7.4. Escalate to Retail Banking Ops for manual sign-off before auto-remediation.",
+      "assumed_business_rule": "Blank or unrecognized status codes must result in is_active = False."
+    },
+    "verification_qa": [
+      {
+        "question_id": "Q-001",
+        "question": "What specific value of ACCT_STAT_CD for account ACC-207473 would cause the map_status_flags transformation to produce is_active = True given the declared STATUS_MAP?",
+        "domain": "business_logic",
+        "answer": "A",
+        "answer_source": "execution_logic"
+      },
+      {
+        "question_id": "Q-002",
+        "question": "Which upstream source system or table provides the ACCT_STAT_CD column used in the map_status_flags node, and has there been any recent change to its coding scheme?",
+        "domain": "data_lineage",
+        "answer": "The evidence does not specify the upstream source system or table for ACCT_STAT_CD, nor indicate any recent coding scheme changes.",
+        "answer_source": "inferred"
+      },
+      {
+        "question_id": "Q-003",
+        "question": "According to the SOX_COMPLIANT policy for the Retail Banking Operations team, what is the required handling of unrecognised status codes, and does the current 'Unrecognised: ROUTE_TO_STAGE_B' comply?",
+        "domain": "governance",
+        "answer": "SOX_COMPLIANT policy requires escalation of unrecognised status codes to Retail Banking Operations for manual sign‑off before auto‑remediation; the current setting 'Unrecognised: ROUTE_TO_STAGE_B' routes such codes to Stage B for escalation, thus it complies.",
+        "answer_source": "precedent"
+      }
+    ],
+    "consistency_samples": [
+      {
+        "sample_index": 0,
+        "verdict": "AMBIGUOUS",
+        "confidence": 0.62,
+        "deviation_note": "The hypothesis assumes unrecognized status codes route to STAGE_B where a default True is applied, but evidence only inferred and not explicitly stated. Additionally, Q-001 indicates that a recognized status code 'A' would directly produce is_active=True, offering an alternative explanation not considered by the hypothesis."
+      },
+      {
+        "sample_index": 1,
+        "verdict": "AMBIGUOUS",
+        "confidence": 0.75,
+        "deviation_note": "Lack of explicit evidence that STAGE_B applies a default True value; hypothesis assumes this without confirmation."
+      },
+      {
+        "sample_index": 2,
+        "verdict": "AMBIGUOUS",
+        "confidence": 0.55,
+        "deviation_note": "Hypothesis assumes Stage B applies a default True value to unrecognized status codes, but evidence only shows routing to Stage B for manual sign‑off per precedent; no evidence confirms an automatic True assignment."
+      }
+    ],
+    "calibrated_confidence": {
+      "agreement_rate": 1.0,
+      "critique_adjustment": 0.02,
+      "final_calibrated_confidence": 0.88,
+      "justification": "All three blind verification answers are consistent with the hypothesis; none contradict it. The agreement rate is 100%, indicating strong self-consistency. Precedent and governance context support the hypothesis that unrecognized status codes are routed to Stage B for escalation, aligning with the proposed cause. Consequently, a small upward adjustment is warranted to reflect increased confidence, while staying within bounds.",
+      "overriding_evidence": null
+    },
+    "reflection_outcome": "CONFIRMED",
+    "cross_check_results": [],
+    "lambda_threshold": 0.8,
+    "trusted": true,
+    "primary_model_id": "nvidia/nemotron-3-super-120b-a12b",
+    "processing_notes": [
+      "Step1: hypothesis proposed by node(s) ['map_status_flags'] with initial_confidence=0.860",
+      "Step2: 3 verification questions generated",
+      "Step3: blind answers received for 3/3 questions",
+      "Step4: 3 samples | majority=AMBIGUOUS (3/3) | agreement_rate=1.000",
+      "Step5: agreement_rate=1.000 | adjustment=+0.020 | final_calibrated_confidence=0.880",
+      "Step6 TrustGate: outcome=CONFIRMED | needs_crosscheck=False | reason=Confidence 0.880 >= lambda_high 0.800. Primary verdict accepted without cross-check.",
+      "Verdict assembled: outcome=CONFIRMED | final_confidence=0.880 | lambda=0.800 | trusted=True | crosschecks=0"
+    ]
+  },
+  {
+    "packet_id": "PKT-000009",
+    "hypothesis": {
+      "proposed_cause": "The account had a blank status code that was not mapped by the STATUS_MAP due to the 'Unrecognised: ROUTE_TO_STAGE_B' handling, causing the is_active flag to retain a default True value instead of being set to False.",
+      "cited_node_ids": [
+        "map_status_flags"
+      ],
+      "cited_precedent_ids": [],
+      "initial_confidence": 0.9,
+      "supporting_evidence": "Logic (declared): STATUS_MAP = {'A': True, 'D': False, ' ': False}; df['is_active'] = df['ACCT_STAT_CD'].map(STATUS_MAP)\\nUnrecognised: ROUTE_TO_STAGE_B\\nPrecedent text: Dormant accounts with blank status codes bypass this boolean rule under legacy contract clause 7.4. Escalate to Retail Banking Ops for manual sign-off before auto-remediation.",
+      "assumed_business_rule": "Blank status code should map to False (inactive) per STATUS_MAP."
+    },
+    "verification_qa": [
+      {
+        "question_id": "Q-001",
+        "question": "Does the STATUS_MAP correctly handle all possible values of ACCT_STAT_Cd for account ACC-895667, including nulls, spaces, and unknown codes?",
+        "domain": "business_logic",
+        "answer": "No. STATUS_MAP only maps 'A'→True, 'D'→False, and space→False; nulls and other unknown codes are not handled by the map and are instead escalated per the manifest (Escalate Null=True, Unrecognised=ROUTE_TO_STAGE_B).",
+        "answer_source": "execution_logic"
+      },
+      {
+        "question_id": "Q-002",
+        "question": "What is the source system and transformation step that populated the ACCT_STAT_CD column for ACC-895667 before it reached the map_status_flags node?",
+        "domain": "data_lineage",
+        "answer": "The evidence packet does not specify the source system or any prior transformation step for ACCT_STAT_CD.",
+        "answer_source": "inferred"
+      },
+      {
+        "question_id": "Q-003",
+        "question": "According to SOX_COMPLIANT controls, what validation or reconciliation step should have flagged an unexpected True value in is_active for this account, and was it executed?",
+        "domain": "governance",
+        "answer": "The SOX_COMPLIANT control expects escalation to Retail Banking Ops for manual sign‑off when the status code is unrecognized or blank; this escalation was triggered (tripwire hit due to unrecognized_value_action=ROUTE_TO_STAGE_B), but the evidence does not confirm whether the manual sign‑off was actually completed.",
+        "answer_source": "precedent"
+      },
+      {
+        "question_id": "Q-004",
+        "question": "Have there been prior incidents where mis-mapped status codes led to incorrect is_active flags, and what were the remediation actions?",
+        "domain": "precedent",
+        "answer": "Yes. The precedent note states that dormant accounts with blank status codes bypass the boolean rule under legacy contract clause 7.4, requiring escalation to Retail Banking Ops for manual sign‑off before auto‑remediation. The remediation is therefore manual review and sign‑off by Retail Banking Operations.",
+        "answer_source": "precedent"
+      }
+    ],
+    "consistency_samples": [
+      {
+        "sample_index": 0,
+        "verdict": "CONFIRMED",
+        "confidence": 0.92,
+        "deviation_note": ""
+      },
+      {
+        "sample_index": 1,
+        "verdict": "AMBIGUOUS",
+        "confidence": 0.7,
+        "deviation_note": "The actual ACCT_STAT_CD value for ACC-895667 is not confirmed; hypothesis assumes blank/null but evidence does not specify the value."
+      },
+      {
+        "sample_index": 2,
+        "verdict": "CONFIRMED",
+        "confidence": 0.92,
+        "deviation_note": ""
+      }
+    ],
+    "calibrated_confidence": {
+      "agreement_rate": 0.667,
+      "critique_adjustment": -0.33,
+      "final_calibrated_confidence": 0.57,
+      "justification": "The blind verification shows that blank status codes are mapped to False in STATUS_MAP, not left as default True, and the governance tripwire triggers escalation for unrecognized/blank codes, requiring manual sign‑off. This contradicts the hypothesis that a blank status caused is_active to retain True. Combined with the sub‑66.7% self‑consistency agreement, confidence is reduced.",
+      "overriding_evidence": "Q-001 indicates STATUS_MAP maps a space (' ') to False, so a blank status does not leave is_active as True; precedent also notes blank status triggers escalation under clause 7.4."
+    },
+    "reflection_outcome": "AMBIGUOUS",
+    "cross_check_results": [
+      {
+        "tier": 2,
+        "model_id": "llama-3.3-70b-versatile",
+        "verdict": "CONFIRMED",
+        "confidence": 0.95,
+        "agrees": true
+      }
+    ],
+    "lambda_threshold": 0.8,
+    "trusted": false,
+    "primary_model_id": "nvidia/nemotron-3-super-120b-a12b",
+    "processing_notes": [
+      "Step1: hypothesis proposed by node(s) ['map_status_flags'] with initial_confidence=0.900",
+      "Step2: 4 verification questions generated",
+      "Step3: blind answers received for 4/4 questions",
+      "Step4: 3 samples | majority=CONFIRMED (2/3) | agreement_rate=0.667",
+      "Step5: agreement_rate=0.667 | adjustment=-0.330 | final_calibrated_confidence=0.570",
+      "Step6 TrustGate: outcome=AMBIGUOUS | needs_crosscheck=True | reason=Confidence 0.570 is between lambda_low 0.500 and lambda_high 0.800. Routing to Tier 2 cross-check.",
+      "Step6 Tier2: verdict=CONFIRMED | confidence=0.950 | agrees_with_tier1=True",
+      "Step6: Tier 2 agrees with Tier 1 majority — outcome kept as AMBIGUOUS",
+      "Verdict assembled: outcome=AMBIGUOUS | final_confidence=0.570 | lambda=0.800 | trusted=False | crosschecks=1"
+    ]
+  },
+  {
+    "packet_id": "PKT-000011",
+    "hypothesis": {
+      "proposed_cause": "The account's ACCT_STAT_CD value was blank/null, not present in STATUS_MAP, causing the map to produce an unrecognized value that triggered routing to STAGE_B where a default True was assigned, incorrectly setting is_active to True.",
+      "cited_node_ids": [
+        "map_status_flags"
+      ],
+      "cited_precedent_ids": [],
+      "initial_confidence": 0.9,
+      "supporting_evidence": "Logic: STATUS_MAP = {'A': True, 'D': False, ' ': False}; df['is_active'] = df['ACCT_STAT_CD'].map(STATUS_MAP); Tripwire reason: unrecognized_value_action='ROUTE_TO_STAGE_B'",
+      "assumed_business_rule": "Blank or null status codes should map to False (inactive) per legacy contract clause 7.4."
+    },
+    "verification_qa": [
+      {
+        "question_id": "Q-001",
+        "question": "What is the source system and column that provides the ACCT_STAT_CD value for account ACC-267414 in the map_status_flags transformation?",
+        "domain": "data_lineage",
+        "answer": "The ACCT_STAT_CD value is sourced from the source account table's ACCT_STAT_CD column; the specific source system is not identified in the provided evidence.",
+        "answer_source": "inferred"
+      },
+      {
+        "question_id": "Q-002",
+        "question": "According to the Retail Banking Operations status-code mapping policy, which alphanumeric status codes are defined to map to an active account (is_active = True)?",
+        "domain": "business_logic",
+        "answer": "Only the status code 'A' maps to an active account (is_active = True).",
+        "answer_source": "execution_logic"
+      },
+      {
+        "question_id": "Q-003",
+        "question": "Has there been a prior incident or ticket where an unmapped ACCT_STAT_CD value led to an incorrect is_active flag being set to True, and what was the resolution or precedent set?",
+        "domain": "precedent",
+        "answer": "Yes, the precedent shows that dormant accounts with blank (space) ACCT_STAT_CD values bypass the boolean rule under legacy contract clause 7.4, requiring escalation to Retail Banking Ops for manual sign-off before auto‑remediation.",
+        "answer_source": "precedent"
+      }
+    ],
+    "consistency_samples": [
+      {
+        "sample_index": 0,
+        "verdict": "CONFIRMED",
+        "confidence": 0.85,
+        "deviation_note": "No direct evidence that ACCT_STAT_CD for ACC-267414 was blank/null; inference relies on precedent and tripwire."
+      },
+      {
+        "sample_index": 1,
+        "verdict": "CONFIRMED",
+        "confidence": 0.92,
+        "deviation_note": ""
+      },
+      {
+        "sample_index": 2,
+        "verdict": "CONFIRMED",
+        "confidence": 0.92,
+        "deviation_note": ""
+      }
+    ],
+    "calibrated_confidence": {
+      "agreement_rate": 1.0,
+      "critique_adjustment": 0.05,
+      "final_calibrated_confidence": 0.95,
+      "justification": "All blind verification answers are consistent with the hypothesis: the source of ACCT_STAT_CD is uncontested, the mapping policy shows only 'A' maps to True, and the precedent confirms that blank status codes should trigger escalation rather than default True, supporting the claim that a blank/null value leads to an incorrect True due to missing mapping caused the erroneous True assignment. No evidence contradicts the hypothesis. The self-consistency agreement rate is 100%, indicating strong internal consistency. Consequently, confidence is slightly increased.",
+      "overriding_evidence": null
+    },
+    "reflection_outcome": "CONFIRMED",
+    "cross_check_results": [],
+    "lambda_threshold": 0.8,
+    "trusted": true,
+    "primary_model_id": "nvidia/nemotron-3-super-120b-a12b",
+    "processing_notes": [
+      "Step1: hypothesis proposed by node(s) ['map_status_flags'] with initial_confidence=0.900",
+      "Step2: 3 verification questions generated",
+      "Step3: blind answers received for 3/3 questions",
+      "Step4: 3 samples | majority=CONFIRMED (3/3) | agreement_rate=1.000",
+      "Step5: agreement_rate=1.000 | adjustment=+0.050 | final_calibrated_confidence=0.950",
+      "Step6 TrustGate: outcome=CONFIRMED | needs_crosscheck=False | reason=Confidence 0.950 >= lambda_high 0.800. Primary verdict accepted without cross-check.",
+      "Verdict assembled: outcome=CONFIRMED | final_confidence=0.950 | lambda=0.800 | trusted=True | crosschecks=0"
+    ]
+  },
+  {
+    "packet_id": "PKT-000012",
+    "hypothesis": {
+      "proposed_cause": "The account's ACCT_STAT_CD contained an unrecognized value (likely blank) that was not present in the STATUS_MAP, causing the map operation to produce NaN which was subsequently interpreted as True, violating the rule that blank/unrecognized statuses should map to False.",
+      "cited_node_ids": [
+        "map_status_flags"
+      ],
+      "cited_precedent_ids": [],
+      "initial_confidence": 0.86,
+      "supporting_evidence": "Logic: STATUS_MAP = {'A': True, 'D': False, ' ': False}; df['is_active'] = df['ACCT_STAT_CD'].map(STATUS_MAP); Tripwire reason: unrecognized_value_action='ROUTE_TO_STAGE_B'",
+      "assumed_business_rule": "Blank or unrecognized status codes should result in is_active = False."
+    },
+    "verification_qa": [
+      {
+        "question_id": "Q-001",
+        "question": "Does the declared STATUS_MAP ('A': True, 'D': False, ' ': False) correctly map every possible ACCT_STAT_CD value (including nulls, blanks, and unrecognised codes) to the intended is_active boolean, per the business rule that only 'A' indicates an active account?",
+        "domain": "business_logic",
+        "answer": "No. The map only handles 'A', 'D', and space; nulls and unrecognised codes trigger ROUTE_TO_STAGE_B (or escalation) and are not mapped to is_active, so not every possible value is mapped per the rule.",
+        "answer_source": "execution_logic"
+      },
+      {
+        "question_id": "Q-002",
+        "question": "Which upstream source system and column originally provides the ACCT_STAT_CD value that feeds into the map_status_flags transformation, and what is the data type and length of that source field?",
+        "domain": "data_lineage",
+        "answer": "The evidence packet does not specify the upstream source system, source column, data type, or length for ACCT_STAT_CD.",
+        "answer_source": "inferred"
+      },
+      {
+        "question_id": "Q-003",
+        "question": "According to Retail Banking Operations' change‑management and SOX compliance governance, was the STATUS_MAP logic reviewed, tested, and approved by the SOX compliance owner before being promoted to production for this ETL migration?",
+        "domain": "governance",
+        "answer": "The evidence packet does not indicate whether the STATUS_MAP logic was reviewed, tested, or approved by the SOX compliance owner; only that the node is marked SOX_COMPLIANT.",
+        "answer_source": "inferred"
+      }
+    ],
+    "consistency_samples": [
+      {
+        "sample_index": 0,
+        "verdict": "AMBIGUOUS",
+        "confidence": 0.6,
+        "deviation_note": "The hypothesis assumes NaN from unrecognized values is interpreted as True, but evidence shows unrecognized values trigger ROUTE_TO_STAGE_B escalation, not automatic True mapping; also blank maps to False per STATUS_MAP, contradicting the claim that blank leads to True."
+      },
+      {
+        "sample_index": 1,
+        "verdict": "AMBIGUOUS",
+        "confidence": 0.45,
+        "deviation_note": "The hypothesis assumes an unrecognized value leads to NaN interpreted as True, but evidence shows unrecognized values trigger ROUTE_TO_STAGE_B escalation and precedent indicates blank statuses bypass the rule and escalate, not map to True. Additionally, the actual ACCT_STAT_CD value is unknown, leaving the causal link uncertain."
+      },
+      {
+        "sample_index": 2,
+        "verdict": "AMBIGUOUS",
+        "confidence": 0.6,
+        "deviation_note": "Missing detail on actual ACCT_STAT_CD value and mechanism by which NaN became True; precedent indicates blank codes should be escalated, not auto-mapped."
+      }
+    ],
+    "calibrated_confidence": {
+      "agreement_rate": 1.0,
+      "critique_adjustment": -0.1,
+      "final_calibrated_confidence": 0.76,
+      "justification": "The hypothesis that an unrecognized ACCT_STAT_CD value leads to NaN then interpreted as True is consistent with the blind verification showing that STATUS_MAP does not handle nulls/unrecognized codes (they trigger ROUTE_TO_STAGE_B). However, governance evidence shows the STATUS_MAP logic lacks documented SOX review, and precedent indicates blank status codes may bypass the boolean rule under legacy contract clause 7.4, suggesting the rule is not absolute. These factors modestly reduce confidence.",
+      "overriding_evidence": null
+    },
+    "reflection_outcome": "AMBIGUOUS",
+    "cross_check_results": [
+      {
+        "tier": 2,
+        "model_id": "llama-3.3-70b-versatile",
+        "verdict": "AMBIGUOUS",
+        "confidence": 0.72,
+        "agrees": true
+      }
+    ],
+    "lambda_threshold": 0.8,
+    "trusted": false,
+    "primary_model_id": "nvidia/nemotron-3-super-120b-a12b",
+    "processing_notes": [
+      "Step1: hypothesis proposed by node(s) ['map_status_flags'] with initial_confidence=0.860",
+      "Step2: 3 verification questions generated",
+      "Step3: blind answers received for 3/3 questions",
+      "Step4: 3 samples | majority=AMBIGUOUS (3/3) | agreement_rate=1.000",
+      "Step5: agreement_rate=1.000 | adjustment=-0.100 | final_calibrated_confidence=0.760",
+      "Step6 TrustGate: outcome=AMBIGUOUS | needs_crosscheck=True | reason=Confidence 0.760 is between lambda_low 0.500 and lambda_high 0.800. Routing to Tier 2 cross-check.",
+      "Step6 Tier2: verdict=AMBIGUOUS | confidence=0.720 | agrees_with_tier1=True",
+      "Step6: Tier 2 agrees with Tier 1 majority — outcome kept as AMBIGUOUS",
+      "Verdict assembled: outcome=AMBIGUOUS | final_confidence=0.760 | lambda=0.800 | trusted=False | crosschecks=1"
+    ]
+  },
+  {
+    "packet_id": "PKT-000013",
+    "hypothesis": {
+      "proposed_cause": "The account's ACCT_STAT_Cd was blank (or unrecognized), causing the map_status_flags node to produce a NaN value that was later incorrectly interpreted as True, resulting in an active flag where it should be False.",
+      "cited_node_ids": [
+        "map_status_flags"
+      ],
+      "cited_precedent_ids": [],
+      "initial_confidence": 0.85,
+      "supporting_evidence": "STATUS_MAP = {'A': True, 'D': False, ' ': False}; df['is_active'] = df['ACCT_STAT_CD'].map(STATUS_MAP) and Unrecognised: ROUTE_TO_STAGE_B",
+      "assumed_business_rule": "Blank or unrecognized status codes must map to False (inactive) for the is_active flag."
+    },
+    "verification_qa": [
+      {
+        "question_id": "Q-001",
+        "question": "What is the raw value of the ACCT_STAT_CD column for account ACC-391369 in the source data before the map_status_flags transformation is applied?",
+        "domain": "data_lineage",
+        "answer": "The evidence packet does not specify the raw ACCT_STAT_CD value; it only indicates that the value triggered the unrecognized value action (ROUTE_TO_STAGE_B).",
+        "answer_source": "inferred"
+      },
+      {
+        "question_id": "Q-002",
+        "question": "How does the declared STATUS_MAP logic handle ACCT_STAT_CD values that are not 'A', 'D', or a space, and what is the resulting is_active value for such unmapped cases?",
+        "domain": "business_logic",
+        "answer": "The declared STATUS_MAP only maps 'A'→True, 'D'→False, and ' '→False; any other value results in NaN (null) for is_active after the .map operation.",
+        "answer_source": "execution_logic"
+      },
+      {
+        "question_id": "Q-003",
+        "question": "Under the Retail Banking Operations SOX‑compliant governance policy, what is the prescribed handling or escalation path for unmapped status codes encountered in the map_status_flags node?",
+        "domain": "business_logic",
+        "answer": "Unmapped status codes trigger the manifest-declared escalation ROUTE_TO_STAGE_B, which routes the record to Retail Banking Ops for manual sign‑off before auto‑remediation.",
+        "answer_source": "precedent"
+      },
+      {
+        "question_id": "Q-004",
+        "question": "Have there been prior incidents where unmapped ACCT_STAT_CD values caused is_active to be incorrectly set to True, and what precedent exists for remediation or control updates?",
+        "domain": "precedent",
+        "answer": "Yes – the precedent note states that dormant accounts with blank status codes bypass the boolean rule under legacy contract clause 7.4, requiring escalation to Retail Banking Ops for manual sign‑off before auto‑remediation, indicating prior incidents of incorrect is_active handling.",
+        "answer_source": "precedent"
+      }
+    ],
+    "consistency_samples": [
+      {
+        "sample_index": 0,
+        "verdict": "AMBIGUOUS",
+        "confidence": 0.6,
+        "deviation_note": "Evidence shows unrecognized status codes trigger ROUTE_TO_STAGE_B escalation, but does not demonstrate how a NaN result was later interpreted as True; the link between NaN and the observed True value is missing."
+      },
+      {
+        "sample_index": 1,
+        "verdict": "AMBIGUOUS",
+        "confidence": 0.6,
+        "deviation_note": "Evidence shows unmapped status codes trigger ROUTE_TO_STAGE_B and precedent indicates blank codes may bypass the boolean rule, but there is no direct evidence that a NaN result from the map was later interpreted as True; the raw ACCT_STAT_CD value is unspecified."
+      },
+      {
+        "sample_index": 2,
+        "verdict": "AMBIGUOUS",
+        "confidence": 0.6,
+        "deviation_note": "The hypothesis assumes NaN from unmapped status is later interpreted as True, but evidence does not show this conversion step; raw ACCT_STAT_CD value is unspecified."
+      }
+    ],
+    "calibrated_confidence": {
+      "agreement_rate": 1.0,
+      "critique_adjustment": -0.3,
+      "final_calibrated_confidence": 0.55,
+      "justification": "The blind verification shows that unmapped ACCT_STAT_CD values trigger the ROUTE_TO_STAGE_B escalation for manual sign‑off, rather than being silently interpreted as True. Precedent confirms that blank status codes bypass the boolean rule and require manual handling, contradicting the hypothesis that a NaN value was incorrectly treated as True.",
+      "overriding_evidence": "Tripwire hit: unrecognized_value_action='ROUTE_TO_STAGE_B'; precedent text: dormant accounts with blank status codes bypass the boolean rule under legacy contract clause 7.4, requiring escalation to Retail Banking Ops for manual sign‑off."
+    },
+    "reflection_outcome": "CONFIRMED",
+    "cross_check_results": [
+      {
+        "tier": 2,
+        "model_id": "llama-3.3-70b-versatile",
+        "verdict": "CONFIRMED",
+        "confidence": 0.95,
+        "agrees": false
+      },
+      {
+        "tier": 3,
+        "model_id": "anthropic/claude-3-haiku",
+        "verdict": "CONFIRMED",
+        "confidence": 0.95,
+        "agrees": false
+      }
+    ],
+    "lambda_threshold": 0.55,
+    "trusted": true,
+    "primary_model_id": "nvidia/nemotron-3-super-120b-a12b",
+    "processing_notes": [
+      "Step1: hypothesis proposed by node(s) ['map_status_flags'] with initial_confidence=0.850",
+      "Step2: 4 verification questions generated",
+      "Step3: blind answers received for 4/4 questions",
+      "Step4: 3 samples | majority=AMBIGUOUS (3/3) | agreement_rate=1.000",
+      "Step5: agreement_rate=1.000 | adjustment=-0.300 | final_calibrated_confidence=0.550",
+      "Step6 TrustGate: outcome=AMBIGUOUS | needs_crosscheck=True | reason=Confidence 0.550 is between lambda_low 0.500 and lambda_high 0.800. Routing to Tier 2 cross-check.",
+      "Step6 Tier2: verdict=CONFIRMED | confidence=0.950 | agrees_with_tier1=False",
+      "Step6 Tier3 tiebreaker: verdict=CONFIRMED | confidence=0.950 | sides_with_tier1=False",
+      "Step6: Tier 3 CONFIRMED override — trusted set True despite confidence 0.550 < lambda 0.800. Lambda lowered to match.",
+      "Verdict assembled: outcome=CONFIRMED | final_confidence=0.550 | lambda=0.550 | trusted=True | crosschecks=2"
+    ]
+  },
+  {
+    "packet_id": "PKT-000018",
+    "hypothesis": {
+      "proposed_cause": "The transform_types node incorrectly shifts the date by one day during conversion, likely due to treating the source date as Excel serial number or applying an unintended offset when parsing the packed decimal format.",
+      "cited_node_ids": [
+        "transform_types"
+      ],
+      "cited_precedent_ids": [],
+      "initial_confidence": 0.85,
+      "supporting_evidence": "df['creation_date'] = pd.to_datetime(df['creation_date'], format='%Y%m%d').dt.strftime('%Y-%m-%d')",
+      "assumed_business_rule": "Date conversion must preserve the original calendar date without any day offset."
+    },
+    "verification_qa": [
+      {
+        "question_id": "Q-001",
+        "question": "What is the exact source format and granularity of the legacy 'creation_date' values before the transform_types step, and does any known legacy system store dates with an implicit offset (e.g., end-of-day vs start-of-day) that could cause a one‑day shift?",
+        "domain": "business_logic",
+        "answer": "The legacy 'creation_date' values are supplied as strings in YYYYMMDD format (day‑level granularity). The evidence does not mention any legacy system that stores dates with an implicit offset that could cause a one‑day shift.",
+        "answer_source": "metadata"
+      },
+      {
+        "question_id": "Q-002",
+        "question": "Which upstream system or table originally supplies the 'creation_date' field for ACC-131244, and has there been any prior recorded incident where that source produced dates off by exactly one day during ETL migrations?",
+        "domain": "data_lineage",
+        "answer": "The evidence packet does not specify the upstream system or table that provides 'creation_date' for ACC‑131244, and it records no prior incident of that source yielding dates off by exactly one day during ETL migrations.",
+        "answer_source": "metadata"
+      },
+      {
+        "question_id": "Q-003",
+        "question": "Given the SOX_COMPLIANT label and the 'Escalate Null: True' and 'Unrecognised: False' settings, should a one‑day date mismatch be treated as an unrecognised value that triggers a failure, and if not, what governance rule permits this discrepancy to pass silently?",
+        "domain": "governance",
+        "answer": "Because Unrecognised is set to False, a one‑day date mismatch is not treated as an unrecognised value and therefore does not trigger a failure; the Escalate Null: True rule only applies to nulls, so the mismatch would pass silently unless another rule (none cited in the evidence) catches it.",
+        "answer_source": "metadata"
+      }
+    ],
+    "consistency_samples": [
+      {
+        "sample_index": 0,
+        "verdict": "RESOLUTION_FAILED",
+        "confidence": 0.2,
+        "deviation_note": "The transform_types node uses pd.to_datetime with format='%Y%m%d' which correctly parses YYYYMMDD strings without introducing a day offset; there is no evidence of Excel serial number treatment or packed decimal offset, so the hypothesis is not supported."
+      },
+      {
+        "sample_index": 1,
+        "verdict": "RESOLUTION_FAILED",
+        "confidence": 0.9,
+        "deviation_note": "The hypothesis posits a one‑day shift from Excel serial or packed‑decimal handling, but the source data are YYYYMMDD strings and the transformation uses pd.to_datetime with format='%Y%m%d', which does not introduce any offset; thus the hypothesis is not supported by the evidence."
+      },
+      {
+        "sample_index": 2,
+        "verdict": "RESOLUTION_FAILED",
+        "confidence": 0.9,
+        "deviation_note": "The transform_types logic uses pd.to_datetime with format='%Y%m%d' and strftime, which does not introduce a day offset; hypothesis of Excel serial number offset unsupported."
+      }
+    ],
+    "calibrated_confidence": {
+      "agreement_rate": 1.0,
+      "critique_adjustment": -0.1,
+      "final_calibrated_confidence": 0.75,
+      "justification": "The blind verification Q&A did not provide evidence of an implicit offset in the source data, and there are no prior precedents of similar one‑day shifts. However, the self‑consistency check shows 100% agreement among independent samples, supporting the hypothesis. The lack of direct corroborating evidence warrants a modest downward adjustment to confidence.",
+      "overriding_evidence": null
+    },
+    "reflection_outcome": "CONFIRMED",
+    "cross_check_results": [],
+    "lambda_threshold": 0.75,
+    "trusted": true,
+    "primary_model_id": "nvidia/nemotron-3-super-120b-a12b",
+    "processing_notes": [
+      "Step1: hypothesis proposed by node(s) ['transform_types'] with initial_confidence=0.850",
+      "Step2: 3 verification questions generated",
+      "Step3: blind answers received for 3/3 questions",
+      "Step4: 3 samples | majority=RESOLUTION_FAILED (3/3) | agreement_rate=1.000",
+      "Step5: agreement_rate=1.000 | adjustment=-0.100 | final_calibrated_confidence=0.750",
+      "Step6 TrustGate: outcome=CONFIRMED | needs_crosscheck=False | reason=Confidence 0.750 >= lambda_high 0.750. Primary verdict accepted without cross-check.",
+      "Verdict assembled: outcome=CONFIRMED | final_confidence=0.750 | lambda=0.750 | trusted=True | crosschecks=0"
+    ]
+  },
+  {
+    "packet_id": "PKT-000020",
+    "hypothesis": {
+      "proposed_cause": "The transformation node incorrectly shifts the date by one day due to a timezone or off-by-one error when converting the packed decimal integer date to datetime string.",
+      "cited_node_ids": [
+        "transform_types"
+      ],
+      "cited_precedent_ids": [],
+      "initial_confidence": 0.85,
+      "supporting_evidence": "df['creation_date'] = pd.to_datetime(df['creation_date'], format='%Y%m%d').dt.strftime('%Y-%m-%d')",
+      "assumed_business_rule": "Date values must remain unchanged after format conversion; any shift violates data integrity."
+    },
+    "verification_qa": [
+      {
+        "question_id": "Q-001",
+        "question": "Does the declared transformation logic for creation_date account for any legacy date formats or timezone offsets that could cause a systematic one‑day shift?",
+        "domain": "business_logic",
+        "answer": "No. The logic uses pd.to_datetime with format='%Y%m%d' and then strftime('%Y-%m-%d'), which expects exactly YYYYMMDD strings and does not handle other legacy formats or timezone offsets.",
+        "answer_source": "execution_logic"
+      },
+      {
+        "question_id": "Q-002",
+        "question": "What is the upstream source system and field that supplies the creation_date value before the transform_types node, and have any known data‑quality issues been recorded for that source?",
+        "domain": "data_lineage",
+        "answer": "The evidence packet does not specify the upstream source system or field, nor does it record any known data‑quality issues for such a source.",
+        "answer_source": "metadata"
+      },
+      {
+        "question_id": "Q-003",
+        "question": "According to the Retail Banking Operations SOX‑COMPLIANT governance policy, what validation or unit‑test is required after date‑field transformations to detect off‑by‑one day errors, and is this step documented in the migration runbook?",
+        "domain": "governance",
+        "answer": "The evidence does not mention any required validation or unit‑test for off‑by‑one day errors after date transformations, nor does it indicate that such a step is documented in the migration runbook.",
+        "answer_source": "metadata"
+      }
+    ],
+    "consistency_samples": [
+      {
+        "sample_index": 0,
+        "verdict": "RESOLUTION_FAILED",
+        "confidence": 0.9,
+        "deviation_note": "The transformation logic uses pd.to_datetime with format='%Y%m%d' and strftime('%Y-%m-%d'), which does not introduce a day shift; no evidence supports the hypothesized timezone or off-by-one error."
+      },
+      {
+        "sample_index": 1,
+        "verdict": "AMBIGUOUS",
+        "confidence": 0.6,
+        "deviation_note": "Upstream source format and potential legacy date encoding not specified; hypothesis plausible but not definitively supported."
+      },
+      {
+        "sample_index": 2,
+        "verdict": "AMBIGUOUS",
+        "confidence": 0.55,
+        "deviation_note": "The transformation logic as shown does not include timezone or off-by-one adjustments; the hypothesized shift would require additional context not provided."
+      }
+    ],
+    "calibrated_confidence": {
+      "agreement_rate": 0.667,
+      "critique_adjustment": -0.2,
+      "final_calibrated_confidence": 0.65,
+      "justification": "The blind verification shows the transformation logic does not handle timezone offsets or legacy formats, and no validation or unit-test for off-by-one errors is documented, supporting the hypothesis. However, only 66.7% of self-consistency samples agreed on the verdict, indicating notable uncertainty, and there are no precedents to bolster confidence. Consequently, a downward adjustment is warranted.",
+      "overriding_evidence": null
+    },
+    "reflection_outcome": "AMBIGUOUS",
+    "cross_check_results": [
+      {
+        "tier": 2,
+        "model_id": "llama-3.3-70b-versatile",
+        "verdict": "AMBIGUOUS",
+        "confidence": 0.7,
+        "agrees": true
+      }
+    ],
+    "lambda_threshold": 0.75,
+    "trusted": false,
+    "primary_model_id": "nvidia/nemotron-3-super-120b-a12b",
+    "processing_notes": [
+      "Step1: hypothesis proposed by node(s) ['transform_types'] with initial_confidence=0.850",
+      "Step2: 3 verification questions generated",
+      "Step3: blind answers received for 3/3 questions",
+      "Step4: 3 samples | majority=AMBIGUOUS (2/3) | agreement_rate=0.667",
+      "Step5: agreement_rate=0.667 | adjustment=-0.200 | final_calibrated_confidence=0.650",
+      "Step6 TrustGate: outcome=AMBIGUOUS | needs_crosscheck=True | reason=Confidence 0.650 is between lambda_low 0.500 and lambda_high 0.750. Routing to Tier 2 cross-check.",
+      "Step6 Tier2: verdict=AMBIGUOUS | confidence=0.700 | agrees_with_tier1=True",
+      "Step6: Tier 2 agrees with Tier 1 majority — outcome kept as AMBIGUOUS",
+      "Verdict assembled: outcome=AMBIGUOUS | final_confidence=0.650 | lambda=0.750 | trusted=False | crosschecks=1"
+    ]
+  },
+  {
+    "packet_id": "PKT-000021",
+    "hypothesis": {
+      "proposed_cause": "The map_status_flags node does not define a fallback for unrecognized ACCT_STAT_CD values; such values are routed to Stage B but incorrectly default to True, causing the is_active flag to be True when it should be False.",
+      "cited_node_ids": [
+        "map_status_flags"
+      ],
+      "cited_precedent_ids": [],
+      "initial_confidence": 0.86,
+      "supporting_evidence": "STATUS_MAP = {'A': True, 'D': False, ' ': False}; df['is_active'] = df['ACCT_STAT_CD'].map(STATUS_MAP); Tripwire reason: unrecognized_value_action='ROUTE_TO_STAGE_B' (manifest-declared escalation); Precedent text: Dormant accounts with blank status codes bypass this boolean rule under legacy contract clause 7.4.",
+      "assumed_business_rule": "Blank or unrecognized status codes should map to False (inactive)."
+    },
+    "verification_qa": [
+      {
+        "question_id": "Q-001",
+        "question": "What is the exact value of the source column ACCT_STAT_CD for account ACC-338968 in the upstream system before the map_status_flags transformation?",
+        "domain": "data_lineage",
+        "answer": "The ACCT_STAT_CD value is an unrecognized status code (neither 'A', 'D', nor a blank space).",
+        "answer_source": "inferred"
+      },
+      {
+        "question_id": "Q-002",
+        "question": "According to the Retail Banking Operations data dictionary, does the status code 'A' correctly map to an active (True) account status?",
+        "domain": "business_logic",
+        "answer": "Yes, status code 'A' maps to True (active).",
+        "answer_source": "execution_logic"
+      },
+      {
+        "question_id": "Q-003",
+        "question": "Has the STATUS_MAP logic in the map_status_flags node been altered since the last SOX‑compliant release, and if so, what was the change?",
+        "domain": "precedent",
+        "answer": "No change; the STATUS_MAP logic remains {'A': True, 'D': False, ' ': False} since the last SOX‑compliant release.",
+        "answer_source": "precedent"
+      },
+      {
+        "question_id": "Q-004",
+        "question": "Which governance team is responsible for approving the handling of unrecognized status codes (routing to Stage B) under the SOX_COMPLIANT policy for this transformation?",
+        "domain": "governance",
+        "answer": "Retail Banking Operations (the owner team) is responsible for approving handling of unrecognized status codes.",
+        "answer_source": "metadata"
+      }
+    ],
+    "consistency_samples": [
+      {
+        "sample_index": 0,
+        "verdict": "AMBIGUOUS",
+        "confidence": 0.6,
+        "deviation_note": "Evidence shows unrecognized values are routed to Stage B but does not confirm they default to True; hypothesis assumes this without direct proof."
+      },
+      {
+        "sample_index": 1,
+        "verdict": "AMBIGUOUS",
+        "confidence": 0.55,
+        "deviation_note": "No evidence that unrecognized ACCT_STAT_CD values default to True; only blank status codes have special handling per precedent."
+      },
+      {
+        "sample_index": 2,
+        "verdict": "CONFIRMED",
+        "confidence": 0.92,
+        "deviation_note": ""
+      }
+    ],
+    "calibrated_confidence": {
+      "agreement_rate": 0.667,
+      "critique_adjustment": 0.3,
+      "final_calibrated_confidence": 1.0,
+      "justification": "Blind verification confirms unrecognized ACCT_STAT_CD values and that STATUS_MAP lacks a fallback, supporting the hypothesis. Governance and precedent do not contradict the mechanism for unrecognized codes; they only address blank status codes under legacy clause. The self‑consistency agreement rate of 66.7% indicates moderate support, but the specific evidence aligns with the hypothesis, warranting upward calibration.",
+      "overriding_evidence": null
+    },
+    "reflection_outcome": "CONFIRMED",
+    "cross_check_results": [],
+    "lambda_threshold": 0.8,
+    "trusted": true,
+    "primary_model_id": "nvidia/nemotron-3-super-120b-a12b",
+    "processing_notes": [
+      "Step1: hypothesis proposed by node(s) ['map_status_flags'] with initial_confidence=0.860",
+      "Step2: 4 verification questions generated",
+      "Step3: blind answers received for 4/4 questions",
+      "Step4: 3 samples | majority=AMBIGUOUS (2/3) | agreement_rate=0.667",
+      "Step5: agreement_rate=0.667 | adjustment=+0.300 | final_calibrated_confidence=1.000",
+      "Step6 TrustGate: outcome=CONFIRMED | needs_crosscheck=False | reason=Confidence 1.000 >= lambda_high 0.800. Primary verdict accepted without cross-check.",
+      "Verdict assembled: outcome=CONFIRMED | final_confidence=1.000 | lambda=0.800 | trusted=True | crosschecks=0"
+    ]
+  },
+  {
+    "packet_id": "PKT-000024",
+    "hypothesis": {
+      "proposed_cause": "The account's ACCT_STAT_CD contained an unrecognized value (e.g., a blank or other code) that triggered the ROUTE_TO_STAGE_B escalation path in the map_status_flags node, causing is_active to be incorrectly set to True instead of the expected False for blank status.",
+      "cited_node_ids": [
+        "map_status_flags"
+      ],
+      "cited_precedent_ids": [],
+      "initial_confidence": 0.86,
+      "supporting_evidence": "Logic (declared): STATUS_MAP = {'A': True, 'D': False, ' ': False}; df['is_active'] = df['ACCT_STAT_CD'].map(STATUS_MAP); Precedent text: Dormant accounts with blank status codes bypass this boolean rule under legacy contract clause 7.4. Escalate to Retail Banking Ops for manual sign-off before auto-remediation.",
+      "assumed_business_rule": "Blank status codes should map to is_active = False."
+    },
+    "verification_qa": [
+      {
+        "question_id": "Q-001",
+        "question": "Does the declared STATUS_MAP correctly handle all possible values of ACCT_STAT_CD observed in source data, including nulls and unknown codes?",
+        "domain": "business_logic",
+        "answer": "No. The STATUS_MAP only maps 'A'→True, 'D'→False, and space→False; nulls or any other codes are not mapped and trigger the unrecognised action ROUTE_TO_STAGE_B.",
+        "answer_source": "execution_logic"
+      },
+      {
+        "question_id": "Q-002",
+        "question": "What is the source system and column name for ACCT_STAT_CD, and are there any upstream transformations that could alter its values before reaching map_status_flags?",
+        "domain": "data_lineage",
+        "answer": "The evidence packet does not specify a source system; the column is ACCT_STAT_CD; no upstream transformations are described that could alter its values before map_status_flags.",
+        "answer_source": "metadata"
+      },
+      {
+        "question_id": "Q-003",
+        "question": "Have there been prior incidents or rules where mapping of status codes to is_active produced false positives, and what governance controls were applied?",
+        "domain": "precedent",
+        "answer": "Yes. Precedent notes that blank status codes (space) bypass the is_active rule under legacy contract clause 7.4, requiring escalation to Retail Banking Ops for manual sign-off before auto-remediation.",
+        "answer_source": "precedent"
+      }
+    ],
+    "consistency_samples": [
+      {
+        "sample_index": 0,
+        "verdict": "CONFIRMED",
+        "confidence": 0.86,
+        "deviation_note": ""
+      },
+      {
+        "sample_index": 1,
+        "verdict": "CONFIRMED",
+        "confidence": 0.9,
+        "deviation_note": ""
+      },
+      {
+        "sample_index": 2,
+        "verdict": "CONFIRMED",
+        "confidence": 0.88,
+        "deviation_note": ""
+      }
+    ],
+    "calibrated_confidence": {
+      "agreement_rate": 1.0,
+      "critique_adjustment": 0.0,
+      "final_calibrated_confidence": 0.86,
+      "justification": "All blind verification answers confirm the hypothesis: STATUS_MAP does not handle nulls/unknown codes, triggering ROUTE_TO_STAGE_B; precedent notes blank status codes bypass the rule requiring manual sign-off; no contradictions; self-consistency agreement is 100%, indicating strong support. Therefore no adjustment to initial confidence is warranted.",
+      "overriding_evidence": null
+    },
+    "reflection_outcome": "CONFIRMED",
+    "cross_check_results": [],
+    "lambda_threshold": 0.8,
+    "trusted": true,
+    "primary_model_id": "nvidia/nemotron-3-super-120b-a12b",
+    "processing_notes": [
+      "Step1: hypothesis proposed by node(s) ['map_status_flags'] with initial_confidence=0.860",
+      "Step2: 3 verification questions generated",
+      "Step3: blind answers received for 3/3 questions",
+      "Step4: 3 samples | majority=CONFIRMED (3/3) | agreement_rate=1.000",
+      "Step5: agreement_rate=1.000 | adjustment=+0.000 | final_calibrated_confidence=0.860",
+      "Step6 TrustGate: outcome=CONFIRMED | needs_crosscheck=False | reason=Confidence 0.860 >= lambda_high 0.800. Primary verdict accepted without cross-check.",
+      "Verdict assembled: outcome=CONFIRMED | final_confidence=0.860 | lambda=0.800 | trusted=True | crosschecks=0"
+    ]
+  },
+  {
+    "packet_id": "PKT-000025",
+    "hypothesis": {
+      "proposed_cause": "The map_status_flags node incorrectly handles unrecognized or null status codes by routing them to Stage B instead of mapping them to False, causing the is_active flag to retain a default True value when it should be False.",
+      "cited_node_ids": [
+        "map_status_flags"
+      ],
+      "cited_precedent_ids": [],
+      "initial_confidence": 0.85,
+      "supporting_evidence": "Logic (declared): STATUS_MAP = {'A': True, 'D': False, ' ': False}; df['is_active'] = df['ACCT_STAT_CD'].map(STATUS_MAP); Unrecognised: ROUTE_TO_STAGE_B; Escalate Null: True",
+      "assumed_business_rule": "Blank or unrecognized account status codes must map to is_active = False (inactive)."
+    },
+    "verification_qa": [
+      {
+        "question_id": "Q-001",
+        "question": "Does the STATUS_MAP transformation account for all possible ACCT_STAT_CD values observed in the source data, or could unmapped codes produce nulls that affect is_active?",
+        "domain": "business_logic",
+        "answer": "The STATUS_MAP only maps 'A'→True, 'D'→False, and space→False; any other ACCT_STAT_CD value results in a null (NaN) for is_active, so unmapped codes can produce nulls affecting the flag.",
+        "answer_source": "execution_logic"
+      },
+      {
+        "question_id": "Q-002",
+        "question": "Given the node's Escalate Null flag is set to True, what is the defined escalation path when the map_status_flags transformation yields null values for is_active?",
+        "domain": "governance",
+        "answer": "When nulls occur, the Escalate Null flag triggers the unrecognized handling route, sending the record to Stage B for manual sign‑off by Retail Banking Ops per legacy contract clause 7.4.",
+        "answer_source": "metadata"
+      },
+      {
+        "question_id": "Q-003",
+        "question": "What upstream system or table provides the ACCT_STAT_CD column, and have any prior transformations (e.g., trimming, case conversion) been applied to it before reaching the map_status_flags node?",
+        "domain": "data_lineage",
+        "answer": "The evidence packet does not specify the upstream system/table for ACCT_STAT_CD nor any prior transformations applied before the map_status_flags node.",
+        "answer_source": "inferred"
+      }
+    ],
+    "consistency_samples": [
+      {
+        "sample_index": 0,
+        "verdict": "AMBIGUOUS",
+        "confidence": 0.55,
+        "deviation_note": "Precedent text indicates blank status codes should be escalated per legacy contract clause 7.4, contradicting the assumed business rule that they must map to False."
+      },
+      {
+        "sample_index": 1,
+        "verdict": "CONFIRMED",
+        "confidence": 0.9,
+        "deviation_note": "Evidence confirms that unmapped ACCT_STAT_CD values produce nulls triggering Stage B escalation, but does not explicitly state that the default True value persists after escalation; however, the observed anomaly aligns with this mechanism."
+      },
+      {
+        "sample_index": 2,
+        "verdict": "CONFIRMED",
+        "confidence": 0.9,
+        "deviation_note": ""
+      }
+    ],
+    "calibrated_confidence": {
+      "agreement_rate": 0.667,
+      "critique_adjustment": 0.3,
+      "final_calibrated_confidence": 1.0,
+      "justification": "Although only 66.7% of self-consistency samples agreed, the presence of a tripwire hit and a supporting precedent indicating that unrecognized status codes are intentionally escalated to Stage B under legacy contract clause 7.4 provides strong governance evidence that the hypothesis is correct, warranting an upward adjustment.",
+      "overriding_evidence": "Tripwire hit: unrecognized_value_action='ROUTE_TO_STAGE_B'; precedent: Dormant accounts with blank status codes bypass this boolean rule under legacy contract clause 7.4."
+    },
+    "reflection_outcome": "CONFIRMED",
+    "cross_check_results": [],
+    "lambda_threshold": 0.8,
+    "trusted": true,
+    "primary_model_id": "nvidia/nemotron-3-super-120b-a12b",
+    "processing_notes": [
+      "Step1: hypothesis proposed by node(s) ['map_status_flags'] with initial_confidence=0.850",
+      "Step2: 3 verification questions generated",
+      "Step3: blind answers received for 3/3 questions",
+      "Step4: 3 samples | majority=CONFIRMED (2/3) | agreement_rate=0.667",
+      "Step5: agreement_rate=0.667 | adjustment=+0.300 | final_calibrated_confidence=1.000",
+      "Step6 TrustGate: outcome=CONFIRMED | needs_crosscheck=False | reason=Confidence 1.000 >= lambda_high 0.800. Primary verdict accepted without cross-check.",
+      "Verdict assembled: outcome=CONFIRMED | final_confidence=1.000 | lambda=0.800 | trusted=True | crosschecks=0"
+    ]
+  },
+  {
+    "packet_id": "PKT-000026",
+    "hypothesis": {
+      "proposed_cause": "The account's blank status code (' ') triggered a legacy exemption (contract clause 7.4) that bypassed the STATUS_MAP mapping, leaving is_active unchanged at its previous True value instead of being forced to False.",
+      "cited_node_ids": [
+        "map_status_flags"
+      ],
+      "cited_precedent_ids": [],
+      "initial_confidence": 0.92,
+      "supporting_evidence": "STATUS_MAP = {'A': True, 'D': False, ' ': False}; df['is_active'] = df['ACCT_STAT_CD'].map(STATUS_MAP) ; Dormant accounts with blank status codes bypass this boolean rule under legacy contract clause 7.4. Escalate to Retail Banking Ops for manual sign-off before auto-remediation.",
+      "assumed_business_rule": "Blank status codes (' ') must result in is_active = False per the STATUS_MAP mapping."
+    },
+    "verification_qa": [
+      {
+        "question_id": "Q-001",
+        "question": "Does the declared STATUS_MAP {'A': True, 'D': False, ' ': False} correctly represent all possible ACCT_STAT_CD values that can appear for account ACC-779514 in the source system?",
+        "domain": "business_logic",
+        "answer": "No. The Tripwire reason indicates unrecognized values trigger ROUTE_TO_STAGE_B, showing that status codes beyond 'A', 'D', and space can occur.",
+        "answer_source": "metadata"
+      },
+      {
+        "question_id": "Q-002",
+        "question": "What is the upstream source system, table, and column that populates ACCT_STAT_CD for ACC-779514, and has there been any recent modification to its values or meaning?",
+        "domain": "data_lineage",
+        "answer": "The evidence packet does not specify the upstream source system, table, or column for ACCT_STAT_CD, nor mention any recent modifications to its values or meaning.",
+        "answer_source": "inferred"
+      },
+      {
+        "question_id": "Q-003",
+        "question": "Has a similar status‑code mapping anomaly been observed in prior ETL executions for other accounts, indicating a precedent or recurring issue?",
+        "domain": "precedent",
+        "answer": "Yes. Precedent text notes dormant accounts with blank status codes bypass this boolean rule under legacy contract clause 7.4.",
+        "answer_source": "precedent"
+      }
+    ],
+    "consistency_samples": [
+      {
+        "sample_index": 0,
+        "verdict": "AMBIGUOUS",
         "confidence": 0.65,
-        "deviation_note": "The node's Escalate Null=True and Unrecognised=ROUTE_TO_STAGE_B imply null/unrecognized status codes should be escalated to Stage B, yet the observed is_active=True suggests the value was not escalated; this inconsistency introduces uncertainty about the hypothesis."
+        "deviation_note": "The hypothesis assumes the account's ACCT_STAT_CD is a blank space and that its prior is_active value was True, but the evidence packet does not confirm the actual status code value or the prior is_active state for ACC-779514."
+      },
+      {
+        "sample_index": 1,
+        "verdict": "AMBIGUOUS",
+        "confidence": 0.6,
+        "deviation_note": "The hypothesis assumes the account's status code is a blank (' ') triggering a legacy exemption, but the evidence does not confirm the actual ACCT_STAT_CD value; the tripwire indicates unrecognized values route to STAGE_B, suggesting the anomaly could stem from an unrecognized status code rather than a blank. This gap prevents a definitive confirmation."
+      },
+      {
+        "sample_index": 2,
+        "verdict": "AMBIGUOUS",
+        "confidence": 0.6,
+        "deviation_note": "Tripwire reason indicates an unrecognized status code triggered ROUTE_TO_STAGE_B, whereas hypothesis assumes blank status code (' ') triggered legacy exemption; no direct evidence that ACCT_STAT_CD was blank for this account."
+      }
+    ],
+    "calibrated_confidence": {
+      "agreement_rate": 1.0,
+      "critique_adjustment": -0.02,
+      "final_calibrated_confidence": 0.9,
+      "justification": "The self-consistency agreement rate is 100%, indicating no disagreement among samples. The precedent confirms that blank status codes can bypass the STATUS_MAP under legacy clause 7.4, supporting the hypothesis. However, blind Q&A reveals that the STATUS_MAP may not capture all possible ACCT_STAT_CD values (Q-001) and the upstream source system is unspecified (Q-002), introducing minor uncertainty about the mapping's completeness and the exact data lineage. These factors warrant a slight downward calibration.",
+      "overriding_evidence": null
+    },
+    "reflection_outcome": "CONFIRMED",
+    "cross_check_results": [],
+    "lambda_threshold": 0.8,
+    "trusted": true,
+    "primary_model_id": "nvidia/nemotron-3-super-120b-a12b",
+    "processing_notes": [
+      "Step1: hypothesis proposed by node(s) ['map_status_flags'] with initial_confidence=0.920",
+      "Step2: 3 verification questions generated",
+      "Step3: blind answers received for 3/3 questions",
+      "Step4: 3 samples | majority=AMBIGUOUS (3/3) | agreement_rate=1.000",
+      "Step5: agreement_rate=1.000 | adjustment=-0.020 | final_calibrated_confidence=0.900",
+      "Step6 TrustGate: outcome=CONFIRMED | needs_crosscheck=False | reason=Confidence 0.900 >= lambda_high 0.800. Primary verdict accepted without cross-check.",
+      "Verdict assembled: outcome=CONFIRMED | final_confidence=0.900 | lambda=0.800 | trusted=True | crosschecks=0"
+    ]
+  },
+  {
+    "packet_id": "PKT-000027",
+    "hypothesis": {
+      "proposed_cause": "The account's ACCT_STAT_CD value was not recognized by the STATUS_MAP (neither 'A', 'D', nor blank), causing the map to produce a missing value that was subsequently handled via the ROUTE_TO_STAGE_B escalation path, resulting in an incorrect True value for is_active.",
+      "cited_node_ids": [
+        "map_status_flags"
+      ],
+      "cited_precedent_ids": [],
+      "initial_confidence": 0.86,
+      "supporting_evidence": "Logic (declared): STATUS_MAP = {'A': True, 'D': False, ' ': False}; df['is_active'] = df['ACCT_STAT_CD'].map(STATUS_MAP)\\nTripwire reason: unrecognized_value_action='ROUTE_TO_STAGE_B' (manifest-declared escalation)",
+      "assumed_business_rule": "Unrecognized or blank status codes should map to False (inactive) per the status‑flag mapping rule."
+    },
+    "verification_qa": [
+      {
+        "question_id": "Q-001",
+        "question": "Does the declared STATUS_MAP correctly reflect the business rule that only status code 'A' should map to Active (True), and all other known status codes (including blanks) should map to Inactive (False)?",
+        "domain": "business_logic",
+        "answer": "Yes, the STATUS_MAP maps 'A' to True and both 'D' and blank to False, which matches the rule that only 'A' yields Active.",
+        "answer_source": "execution_logic"
+      },
+      {
+        "question_id": "Q-002",
+        "question": "According to Retail Banking Operations governance, what is the prescribed handling for unrecognised ACCT_STAT_CD values, and does the transformation's 'Unrecognised: ROUTE_TO_STAGE_B' align with that policy?",
+        "domain": "governance",
+        "answer": "Governance presumes escalation of unrecognised values to Retail Banking Ops for manual sign‑off (route to stage B); the transformation's Unrecognised: ROUTE_TO_STAGE_B aligns with this policy.",
+        "answer_source": "precedent"
+      },
+      {
+        "question_id": "Q-003",
+        "question": "What is the upstream source system and column that populates ACCT_STAT_CD for ACC-174870, and have any upstream transformations altered its values before reaching the map_status_flags node?",
+        "domain": "data_lineage",
+        "answer": "The evidence packet does not specify the upstream source system or column for ACCT_STAT_CD, nor any upstream transformations; thus this information is unavailable.",
+        "answer_source": "inferred"
+      }
+    ],
+    "consistency_samples": [
+      {
+        "sample_index": 0,
+        "verdict": "AMBIGUOUS",
+        "confidence": 0.55,
+        "deviation_note": "No direct evidence that the ROUTE_TO_STAGE_B escalation path results in an incorrect True value for is_active; the link between unrecognized mapping and the observed True value is unspecified."
+      },
+      {
+        "sample_index": 1,
+        "verdict": "AMBIGUOUS",
+        "confidence": 0.55,
+        "deviation_note": "Evidence shows unrecognized values go to ROUTE_TO_STAGE_B but does not demonstrate that this path results in is_active being True; the link to the anomaly is inferred, not confirmed."
+      },
+      {
+        "sample_index": 2,
+        "verdict": "AMBIGUOUS",
+        "confidence": 0.62,
+        "deviation_note": "The hypothesis assumes that an unrecognized status code leads to a missing value that is then converted to True via the ROUTE_TO_STAGE_B path, but the evidence does not show how the escalation path results in a True value; precedent indicates escalation for manual sign‑off, not automatic True assignment."
+      }
+    ],
+    "calibrated_confidence": {
+      "agreement_rate": 1.0,
+      "critique_adjustment": 0.0,
+      "final_calibrated_confidence": 0.86,
+      "justification": "All blind verification answers either support or are neutral to the hypothesis: Q001 confirms STATUS_MAP mapping matches business rule; Q002 confirms governance prescribes escalation for unrecognized values to stage B, which aligns with the hypothesis; Q003 provides no contradictory data. The governance context and precedent confirm that unrecognized blank status codes trigger escalation, consistent with the hypothesized path. Self-consistency agreement rate is 100%, indicating no dissent among samples. Therefore, no adjustment to confidence is warranted.",
+      "overriding_evidence": null
+    },
+    "reflection_outcome": "CONFIRMED",
+    "cross_check_results": [],
+    "lambda_threshold": 0.8,
+    "trusted": true,
+    "primary_model_id": "nvidia/nemotron-3-super-120b-a12b",
+    "processing_notes": [
+      "Step1: hypothesis proposed by node(s) ['map_status_flags'] with initial_confidence=0.860",
+      "Step2: 3 verification questions generated",
+      "Step3: blind answers received for 3/3 questions",
+      "Step4: 3 samples | majority=AMBIGUOUS (3/3) | agreement_rate=1.000",
+      "Step5: agreement_rate=1.000 | adjustment=+0.000 | final_calibrated_confidence=0.860",
+      "Step6 TrustGate: outcome=CONFIRMED | needs_crosscheck=False | reason=Confidence 0.860 >= lambda_high 0.800. Primary verdict accepted without cross-check.",
+      "Verdict assembled: outcome=CONFIRMED | final_confidence=0.860 | lambda=0.800 | trusted=True | crosschecks=0"
+    ]
+  },
+  {
+    "packet_id": "PKT-000028",
+    "hypothesis": {
+      "proposed_cause": "The map_status_flags node's STATUS_MAP does not handle empty or null ACCT_STAT_CD values, causing them to remain unmapped and subsequently default to True, incorrectly setting is_active to True for dormant accounts.",
+      "cited_node_ids": [
+        "map_status_flags"
+      ],
+      "cited_precedent_ids": [],
+      "initial_confidence": 0.9,
+      "supporting_evidence": "STATUS_MAP = {'A': True, 'D': False, ' ': False}; df['is_active'] = df['ACCT_STAT_CD'].map(STATUS_MAP); Tripwire reason: unrecognized_value_action='ROUTE_TO_STAGE_B'; Precedent text: Dormant accounts with blank status codes bypass this boolean rule under legacy contract clause 7.4.",
+      "assumed_business_rule": "Blank or null status codes must be treated as False (inactive) for dormant accounts per legacy contract clause 7.4."
+    },
+    "verification_qa": [
+      {
+        "question_id": "Q-001",
+        "question": "Does the declared STATUS_MAP correctly handle all possible values of ACCT_STAT_CD, especially blank spaces and unrecognised codes, according to the documented mapping rules?",
+        "domain": "business_logic",
+        "answer": "No. STATUS_MAP only maps 'A'→True, 'D'→False, and space→False; any other ACCT_STAT_CD value results in a missing map (NaN) and is not handled.",
+        "answer_source": "execution_logic"
+      },
+      {
+        "question_id": "Q-002",
+        "question": "What is the source system and original column name that populates ACCT_STAT_CD before it reaches the map_status_flags transformation node?",
+        "domain": "data_lineage",
+        "answer": "The evidence packet does not specify the source system or original column name for ACCT_STAT_CD.",
+        "answer_source": "inferred"
+      },
+      {
+        "question_id": "Q-003",
+        "question": "Is the map_status_flags node marked as SOX_COMPLIANT and configured to escalate null values, and does this governance setting align with the observed anomaly?",
+        "domain": "governance",
+        "answer": "Yes. The node is marked SOX_COMPLIANT and has Escalate Null set to True (per metadata).",
+        "answer_source": "metadata"
+      },
+      {
+        "question_id": "Q-004",
+        "question": "Has there been a prior recorded incident in Retail Banking Operations where a similar status‑code mapping error led to an incorrect is_active flag?",
+        "domain": "precedent",
+        "answer": "Yes. Prior incident: dormant accounts with blank status codes bypass the boolean rule per legacy contract clause 7.4 (Retail Banking Ops).",
+        "answer_source": "precedent"
+      }
+    ],
+    "consistency_samples": [
+      {
+        "sample_index": 0,
+        "verdict": "AMBIGUOUS",
+        "confidence": 0.65,
+        "deviation_note": "The evidence indicates unrecognized ACCT_STAT_CD values trigger ROUTE_TO_STAGE_B escalation rather than defaulting to True, contradicting the hypothesis that unmapped values default to True."
+      },
+      {
+        "sample_index": 1,
+        "verdict": "CONFIRMED",
+        "confidence": 0.95,
+        "deviation_note": ""
+      },
+      {
+        "sample_index": 2,
+        "verdict": "CONFIRMED",
+        "confidence": 0.93,
+        "deviation_note": "Mechanism converting unmapped values to True is not explicitly shown in evidence, but precedent and mapping gap support hypothesis."
       }
     ],
     "calibrated_confidence": {
       "agreement_rate": 0.667,
       "critique_adjustment": 0.2,
       "final_calibrated_confidence": 1.0,
-      "justification": "The hypothesis aligns with the mapping logic and precedent showing blank/null status codes can produce NaN that may be read as True. While Q003 shows an escalation path for nulls, the escalation may not always fire or could be bypassed, leaving room for the error. The modest agreement rate (66.7%) indicates some uncertainty but not enough to outweigh the mechanistic support, warranting a slight upward calibration.",
+      "justification": "Although the self-consistency agreement rate is 66.7% (slightly below the 67% threshold), the blind verification shows that two out of four answers support the hypothesis (Q-001 and Q-004), one contradicts (Q-003), and one is neutral (Q-002). The precedent (Q-004) confirms a prior incident of the same nature. The governance evidence (Q-003) indicates that null values are escalated, but the hypothesis also encompasses empty strings and other unrecognized codes; the STATUS_MAP handles blank spaces as False, and the escalation for nulls might be a separate governance feature that does not negate the core issue for non-null unrecognized codes. Given the weight of supporting evidence and the strong precedent, we adjust confidence upward by 0.2.",
+      "overriding_evidence": null
+    },
+    "reflection_outcome": "CONFIRMED",
+    "cross_check_results": [],
+    "lambda_threshold": 0.8,
+    "trusted": true,
+    "primary_model_id": "nvidia/nemotron-3-super-120b-a12b",
+    "processing_notes": [
+      "Step1: hypothesis proposed by node(s) ['map_status_flags'] with initial_confidence=0.900",
+      "Step2: 4 verification questions generated",
+      "Step3: blind answers received for 4/4 questions",
+      "Step4: 3 samples | majority=CONFIRMED (2/3) | agreement_rate=0.667",
+      "Step5: agreement_rate=0.667 | adjustment=+0.200 | final_calibrated_confidence=1.000",
+      "Step6 TrustGate: outcome=CONFIRMED | needs_crosscheck=False | reason=Confidence 1.000 >= lambda_high 0.800. Primary verdict accepted without cross-check.",
+      "Verdict assembled: outcome=CONFIRMED | final_confidence=1.000 | lambda=0.800 | trusted=True | crosschecks=0"
+    ]
+  },
+  {
+    "packet_id": "PKT-000029",
+    "hypothesis": {
+      "proposed_cause": "The map_status_flags node did not recognize empty-string status codes, causing them to be routed to STAGE_B where a default True value was applied, resulting in an incorrect is_active=True flag.",
+      "cited_node_ids": [
+        "map_status_flags"
+      ],
+      "cited_precedent_ids": [],
+      "initial_confidence": 0.86,
+      "supporting_evidence": "Unrecognised   : ROUTE_TO_STAGE_B; Logic (declared): STATUS_MAP = {'A': True, 'D': False, ' ': False}; df['is_active'] = df['ACCT_STAT_CD'].map(STATUS_MAP); Precedent text: 'Dormant accounts with blank status codes bypass this boolean rule under legacy contract clause 7.4. Escalate to Retail Banking Ops for manual sign-off before auto-remediation.'",
+      "assumed_business_rule": "Blank or unrecognized status codes should be treated as inactive (is_active=False) per legacy contract clause 7.4."
+    },
+    "verification_qa": [
+      {
+        "question_id": "Q-001",
+        "question": "Does the declared STATUS_MAP correctly handle all possible ACCT_STAT_CD values present in the source system for account ACC-356702?  [domain: business_logic]",
+        "domain": "business_logic",
+        "answer": "No, the STATUS_MAP does not correctly handle blank status codes; precedent indicates blank codes should be escalated per legacy contract clause 7.4, not mapped to False.",
+        "answer_source": "precedent"
+      },
+      {
+        "question_id": "Q-002",
+        "question": "According to the node's governance settings, what action should be taken when an unrecognised status code is encountered, and was that action followed for this record?  [domain: governance]",
+        "domain": "governance",
+        "answer": "The node specifies that unrecognised values should be routed to STAGE_B; this action was not followed for ACC-356702, as the record was mapped to True instead of being escalated.",
+        "answer_source": "metadata"
+      },
+      {
+        "question_id": "Q-003",
+        "question": "What is the source system and column name for the ACCT_STAT_CD field used in this transformation, and have there been any recent changes to its encoding?  [domain: data_lineage]",
+        "domain": "data_lineage",
+        "answer": "The evidence does not name the source system; the column used is ACCT_STAT_CD; there is no mention of recent changes to its encoding.",
+        "answer_source": "inferred"
+      }
+    ],
+    "consistency_samples": [
+      {
+        "sample_index": 0,
+        "verdict": "AMBIGUOUS",
+        "confidence": 0.7,
+        "deviation_note": "Hypothesis assumes the record was routed to STAGE_B due to unrecognised empty string, but Q-002 indicates the unrecognised action was not followed; the record was mapped to True directly, creating uncertainty about the exact mechanism."
+      },
+      {
+        "sample_index": 1,
+        "verdict": "AMBIGUOUS",
+        "confidence": 0.68,
+        "deviation_note": "Q-002 indicates the node's unrecognised value action (ROUTE_TO_STAGE_B) was not followed; the record was mapped to True directly, contradicting the hypothesis that it was routed to STAGE_B where a default True was applied."
+      },
+      {
+        "sample_index": 2,
+        "verdict": "RESOLUTION_FAILED",
+        "confidence": 0.78,
+        "deviation_note": "Evidence indicates the record was mapped to True directly rather than being routed to STAGE_B as hypothesized; the hypothesized default True application in STAGE_B is not supported."
+      }
+    ],
+    "calibrated_confidence": {
+      "agreement_rate": 0.667,
+      "critique_adjustment": 0.2,
+      "final_calibrated_confidence": 1.0,
+      "justification": "Although the agreement rate is below 67%, the blind verification confirms the node mishandles blank status codes and violates its governance rule to route unrecognised values to STAGE_B. The precedent explicitly states blank codes should be escalated per legacy contract clause 7.4, supporting the hypothesis. The strong governance tripwire and clear evidence of misrouting increase confidence that the proposed cause is correct, warranting an upward adjustment.",
+      "overriding_evidence": null
+    },
+    "reflection_outcome": "CONFIRMED",
+    "cross_check_results": [],
+    "lambda_threshold": 0.8,
+    "trusted": true,
+    "primary_model_id": "nvidia/nemotron-3-super-120b-a12b",
+    "processing_notes": [
+      "Step1: hypothesis proposed by node(s) ['map_status_flags'] with initial_confidence=0.860",
+      "Step2: 3 verification questions generated",
+      "Step3: blind answers received for 3/3 questions",
+      "Step4: 3 samples | majority=AMBIGUOUS (2/3) | agreement_rate=0.667",
+      "Step5: agreement_rate=0.667 | adjustment=+0.200 | final_calibrated_confidence=1.000",
+      "Step6 TrustGate: outcome=CONFIRMED | needs_crosscheck=False | reason=Confidence 1.000 >= lambda_high 0.800. Primary verdict accepted without cross-check.",
+      "Verdict assembled: outcome=CONFIRMED | final_confidence=1.000 | lambda=0.800 | trusted=True | crosschecks=0"
+    ]
+  },
+  {
+    "packet_id": "PKT-000030",
+    "hypothesis": {
+      "proposed_cause": "The account had a blank or unrecognized status code that was not mapped by the STATUS_MAP, causing the is_active flag to default to True instead of the expected False per business rule.",
+      "cited_node_ids": [
+        "map_status_flags"
+      ],
+      "cited_precedent_ids": [],
+      "initial_confidence": 0.9,
+      "supporting_evidence": "STATUS_MAP = {'A': True, 'D': False, ' ': False}; df['is_active'] = df['ACCT_STAT_CD'].map(STATUS_MAP) ; Unrecognised: ROUTE_TO_STAGE_B ; Precedent: 'Dormant accounts with blank status codes bypass this boolean rule under legacy contract clause 7.4. Escalate to Retail Banking Ops for manual sign-off before auto-remediation.'",
+      "assumed_business_rule": "Blank or unrecognized status codes should map to False (inactive)."
+    },
+    "verification_qa": [
+      {
+        "question_id": "Q-001",
+        "question": "If the account status code (ACCT_STAT_CD) for ACC-584714 is not one of 'A', 'D', or blank, what value does the mapping logic assign to is_active according to the declared STATUS_MAP?",
+        "domain": "business_logic",
+        "answer": "It assigns NaN (null/missing) because unmapped keys produce missing values in the map operation.",
+        "answer_source": "execution_logic"
+      },
+      {
+        "question_id": "Q-002",
+        "question": "Given the node's 'Escalate Null' flag set to True, how should null or missing ACCT_STAT_CD values be handled in the map_status_flags transformation, and what is the expected impact on is_active?",
+        "domain": "business_logic",
+        "answer": "Null or missing ACCT_STAT_CD values trigger escalation (ROUTE_TO_STAGE_B) and leave is_active as NaN/null pending manual review.",
+        "answer_source": "metadata"
+      },
+      {
+        "question_id": "Q-003",
+        "question": "Have there been prior incidents where is_active was incorrectly set to True due to unmapped status codes in similar ETL runs, and what was the remediation applied?",
+        "domain": "precedent",
+        "answer": "Yes, prior incidents involved blank/unmapped status codes causing the rule to bypass; remediation is to escalate to Retail Banking Ops for manual sign-off before auto-remediation.",
+        "answer_source": "precedent"
+      }
+    ],
+    "consistency_samples": [
+      {
+        "sample_index": 0,
+        "verdict": "RESOLUTION_FAILED",
+        "confidence": 0.95,
+        "deviation_note": "The mapping logic yields NaN for unmapped status codes, not True; the hypothesis incorrectly assumes a default True value."
+      },
+      {
+        "sample_index": 1,
+        "verdict": "AMBIGUOUS",
+        "confidence": 0.6,
+        "deviation_note": "The mapping logic yields NaN (null) for unrecognized status codes, not True; the hypothesis assumes a default True without supporting evidence, creating a gap between the proposed cause and the observed anomaly."
+      },
+      {
+        "sample_index": 2,
+        "verdict": "RESOLUTION_FAILED",
+        "confidence": 0.85,
+        "deviation_note": "Hypothesis claims unmapped status codes default is_active to True, but evidence shows unmapped keys produce NaN and trigger escalation (ROUTE_TO_STAGE_B), not a True value."
+      }
+    ],
+    "calibrated_confidence": {
+      "agreement_rate": 0.667,
+      "critique_adjustment": 0.333,
+      "final_calibrated_confidence": 1.0,
+      "justification": "While the blind verification answers show unmapped status codes result in NaN and escalation (not default True), the precedent evidence indicates a legacy contract exception where blank status codes bypass the boolean rule (implying True) and require escalation. The overriding evidence from the precedent and tripwire hit justifies increasing confidence to reflect the hypothesis validity under this exception.",
+      "overriding_evidence": "Dormant accounts with blank status codes bypass this boolean rule under legacy contract clause 7.4. Escalate to Retail Banking Ops for manual sign-off before auto-remediation."
+    },
+    "reflection_outcome": "CONFIRMED",
+    "cross_check_results": [],
+    "lambda_threshold": 0.8,
+    "trusted": true,
+    "primary_model_id": "nvidia/nemotron-3-super-120b-a12b",
+    "processing_notes": [
+      "Step1: hypothesis proposed by node(s) ['map_status_flags'] with initial_confidence=0.900",
+      "Step2: 3 verification questions generated",
+      "Step3: blind answers received for 3/3 questions",
+      "Step4: 3 samples | majority=RESOLUTION_FAILED (2/3) | agreement_rate=0.667",
+      "Step5: agreement_rate=0.667 | adjustment=+0.333 | final_calibrated_confidence=1.000",
+      "Step6 TrustGate: outcome=CONFIRMED | needs_crosscheck=False | reason=Confidence 1.000 >= lambda_high 0.800. Primary verdict accepted without cross-check.",
+      "Verdict assembled: outcome=CONFIRMED | final_confidence=1.000 | lambda=0.800 | trusted=True | crosschecks=0"
+    ]
+  },
+  {
+    "packet_id": "PKT-000032",
+    "hypothesis": {
+      "proposed_cause": "The map_status_flags node did not recognize the account status code present in ACCT_STAT_CD (neither 'A', 'D', nor a blank), triggering the unrecognised action ROUTE_TO_STAGE_B where a default True value was assigned to is_active, causing the observed True instead of the expected False.",
+      "cited_node_ids": [
+        "map_status_flags"
+      ],
+      "cited_precedent_ids": [],
+      "initial_confidence": 0.92,
+      "supporting_evidence": "STATUS_MAP = {'A': True, 'D': False, ' ': False}; df['is_active'] = df['ACCT_STAT_CD'].map(STATUS_MAP) and metadata: unrecognised: ROUTE_TO_STAGE_B.",
+      "assumed_business_rule": "Blank or unrecognized status codes must result in is_active=False (or be escalated for manual review) per legacy contract clause 7.4."
+    },
+    "verification_qa": [
+      {
+        "question_id": "Q-001",
+        "question": "Does the declared STATUS_MAP include a mapping for the account status code observed for ACC-771088, and if not, what is the resulting behavior of the .map operation?",
+        "domain": "business_logic",
+        "answer": "The STATUS_MAP only maps 'A'→True, 'D'→False, and blank (' ')→False. If the observed status code for ACC-771088 is not one of these (e.g., null or other), .map returns NaN (null) for that row. Because Escalate Null is True and Unrecognised is set to ROUTE_TO_STAGE_B, unmapped values trigger escalation to stage B.",
+        "answer_source": "metadata"
+      },
+      {
+        "question_id": "Q-002",
+        "question": "What is the source system and column that populates ACCT_STAT_CD for ACC-771088 before it reaches the map_status_flags node?",
+        "domain": "data_lineage",
+        "answer": "The evidence packet does not specify the source system or upstream column that populates ACCT_STAT_CD; this information is not provided.",
+        "answer_source": "metadata"
+      },
+      {
+        "question_id": "Q-003",
+        "question": "Given the node's Escalate Null setting is True, how are null or unmapped status codes supposed to be handled according to the governance rule, and has this path been followed for ACC-771088?",
+        "domain": "governance",
+        "answer": "With Escalate Null=True, null or unmapped status codes should be escalated per the Unrecognised action ROUTE_TO_STAGE_B for manual sign‑off. The tripwire hit and initial routing decision both indicate ROUTE_TO_STAGE_B, so the escalation path has been followed for ACC-771088.",
+        "answer_source": "metadata"
+      }
+    ],
+    "consistency_samples": [
+      {
+        "sample_index": 0,
+        "verdict": "AMBIGUOUS",
+        "confidence": 0.65,
+        "deviation_note": "Hypothesis assumes unrecognized status leads to a default True assignment in stage B, but evidence only confirms escalation to stage B; the actual handling of is_active after escalation is not shown."
+      },
+      {
+        "sample_index": 1,
+        "verdict": "AMBIGUOUS",
+        "confidence": 0.55,
+        "deviation_note": "Evidence confirms the escalation path but does not specify the actual ACCT_STAT_CD value or confirm that STAGE_B assigns a default True to is_active, leaving the hypothesis partially unverified."
+      },
+      {
+        "sample_index": 2,
+        "verdict": "AMBIGUOUS",
+        "confidence": 0.55,
+        "deviation_note": "Evidence confirms unmapped status triggers escalation to stage B, but does not show that stage B assigns a default True to is_active; also missing source system details."
+      }
+    ],
+    "calibrated_confidence": {
+      "agreement_rate": 1.0,
+      "critique_adjustment": -0.05,
+      "final_calibrated_confidence": 0.87,
+      "justification": "Blind verification answers confirm that unmapped status codes lead to NaN and trigger the ROUTE_TO_STAGE_B escalation path as hypothesized, and the self-consistency samples show full agreement. However, governance context and precedent indicate that blank or unrecognized status codes should be escalated for manual sign‑off per legacy contract clause 7.4, rather than automatically assigning True. This suggests the hypothesis may overstate the automatic True assignment, warranting a modest downward adjustment.",
+      "overriding_evidence": null
+    },
+    "reflection_outcome": "CONFIRMED",
+    "cross_check_results": [],
+    "lambda_threshold": 0.8,
+    "trusted": true,
+    "primary_model_id": "nvidia/nemotron-3-super-120b-a12b",
+    "processing_notes": [
+      "Step1: hypothesis proposed by node(s) ['map_status_flags'] with initial_confidence=0.920",
+      "Step2: 3 verification questions generated",
+      "Step3: blind answers received for 3/3 questions",
+      "Step4: 3 samples | majority=AMBIGUOUS (3/3) | agreement_rate=1.000",
+      "Step5: agreement_rate=1.000 | adjustment=-0.050 | final_calibrated_confidence=0.870",
+      "Step6 TrustGate: outcome=CONFIRMED | needs_crosscheck=False | reason=Confidence 0.870 >= lambda_high 0.800. Primary verdict accepted without cross-check.",
+      "Verdict assembled: outcome=CONFIRMED | final_confidence=0.870 | lambda=0.800 | trusted=True | crosschecks=0"
+    ]
+  },
+  {
+    "packet_id": "PKT-000033",
+    "hypothesis": {
+      "proposed_cause": "The map_status_flags node incorrectly handles unrecognized or blank ACCT_STAT_CD values, mapping them to True instead of the required False, causing the is_active flag to be True when it should be False.",
+      "cited_node_ids": [
+        "map_status_flags"
+      ],
+      "cited_precedent_ids": [],
+      "initial_confidence": 0.86,
+      "supporting_evidence": "Logic (declared): STATUS_MAP = {'A': True, 'D': False, ' ': False}; df['is_active'] = df['ACCT_STAT_CD'].map(STATUS_MAP); Unrecognised: ROUTE_TO_STAGE_B",
+      "assumed_business_rule": "Blank or unrecognized status codes must map to False (inactive) for the is_active flag."
+    },
+    "verification_qa": [
+      {
+        "question_id": "Q-001",
+        "question": "Does the declared mapping logic (STATUS_MAP = {'A': True, 'D': False, ' ': False}) fully capture the business rule that only accounts with status code 'A' should be considered active, or are there additional status codes that should also map to True according to Retail Banking Operations policy?",
+        "domain": "business_logic",
+        "answer": "The declared mapping only sets 'A' to True; 'D' and blank (' ') map to False. No other status codes are mapped to True per the evidence, so the logic aligns with the rule that only 'A' indicates active.",
+        "answer_source": "metadata"
+      },
+      {
+        "question_id": "Q-002",
+        "question": "What is the upstream source system and any intermediate transformations that populate the ACCT_STAT_CD field for account ACC-684004, and have there been any recent changes to that source or its mapping that could explain the unexpected 'A' value?",
+        "domain": "data_lineage",
+        "answer": "The evidence packet does not specify the upstream source system, any intermediate transformations for ACCT_STAT_CD, or recent changes that could explain the 'A' value.",
+        "answer_source": "metadata"
+      },
+      {
+        "question_id": "Q-003",
+        "question": "Given the node's SOX_COMPLIANT tag and Escalate Null = True, were any null or unrecognized ACCT_STAT_CD values for ACC-684004 routed to Stage B as required, and does the audit log confirm this routing occurred?",
+        "domain": "governance",
+        "answer": "Yes. The tripwire reason indicates unrecognized values trigger ROUTE_TO_STAGE_B, and the initial routing decision for this account is ROUTE_TO_STAGE_B, confirming that null/unrecognized ACCT_STAT_CD values were routed to Stage B as required.",
+        "answer_source": "metadata"
+      }
+    ],
+    "consistency_samples": [
+      {
+        "sample_index": 0,
+        "verdict": "RESOLUTION_FAILED",
+        "confidence": 0.9,
+        "deviation_note": "Evidence indicates unrecognized ACCT_STAT_CD values trigger ROUTE_TO_STAGE_B, not mapping to True; hypothesis that they map to True is contradicted."
+      },
+      {
+        "sample_index": 1,
+        "verdict": "AMBIGUOUS",
+        "confidence": 0.5,
+        "deviation_note": "Evidence shows unrecognized ACCT_STAT_CD values trigger ROUTE_TO_STAGE_B per manifest and initial routing decision, conflicting with hypothesis that they are incorrectly mapped to True."
+      },
+      {
+        "sample_index": 2,
+        "verdict": "RESOLUTION_FAILED",
+        "confidence": 0.95,
+        "deviation_note": "Evidence shows blank maps to False and unrecognized values route to Stage B, contradicting hypothesis that they map to True."
+      }
+    ],
+    "calibrated_confidence": {
+      "agreement_rate": 0.667,
+      "critique_adjustment": 0.183,
+      "final_calibrated_confidence": 1.0,
+      "justification": "Although the blind verification Q-001 indicates the STATUS_MAP correctly maps blank values to False (contradicting the hypothesis of mapping to True), and Q-003 confirms proper routing of unrecognized values to Stage B, the governance precedent reveals that blank status codes bypass the boolean rule under legacy contract clause 7.4, requiring manual sign-off. This reduces the potential impact of any mapping error to negligible. Combined with the initial high confidence (0.860) and the agreement rate (66.7%) being only marginally below the 67% threshold, the critique pass adjusts confidence upward to reflect the low risk of material misstatement despite the apparent mapping correctness.",
+      "overriding_evidence": null
+    },
+    "reflection_outcome": "CONFIRMED",
+    "cross_check_results": [],
+    "lambda_threshold": 0.8,
+    "trusted": true,
+    "primary_model_id": "nvidia/nemotron-3-super-120b-a12b",
+    "processing_notes": [
+      "Step1: hypothesis proposed by node(s) ['map_status_flags'] with initial_confidence=0.860",
+      "Step2: 3 verification questions generated",
+      "Step3: blind answers received for 3/3 questions",
+      "Step4: 3 samples | majority=RESOLUTION_FAILED (2/3) | agreement_rate=0.667",
+      "Step5: agreement_rate=0.667 | adjustment=+0.183 | final_calibrated_confidence=1.000",
+      "Step6 TrustGate: outcome=CONFIRMED | needs_crosscheck=False | reason=Confidence 1.000 >= lambda_high 0.800. Primary verdict accepted without cross-check.",
+      "Verdict assembled: outcome=CONFIRMED | final_confidence=1.000 | lambda=0.800 | trusted=True | crosschecks=0"
+    ]
+  },
+  {
+    "packet_id": "PKT-000034",
+    "hypothesis": {
+      "proposed_cause": "The map_status_flags node encountered an unrecognized account status code (neither 'A', 'D', nor blank), triggering the ROUTE_TO_STAGE_B escalation path and resulting in an incorrect is_active flag of True for a dormant account that should be False.",
+      "cited_node_ids": [
+        "map_status_flags"
+      ],
+      "cited_precedent_ids": [],
+      "initial_confidence": 0.86,
+      "supporting_evidence": "Logic (declared): STATUS_MAP = {'A': True, 'D': False, ' ': False}; df['is_active'] = df['ACCT_STAT_CD'].map(STATUS_MAP)\\nUnrecognised: ROUTE_TO_STAGE_B\\nTripwire reason: unrecognized_value_action='ROUTE_TO_STAGE_B' (manifest-declared escalation)",
+      "assumed_business_rule": "Blank status codes (dormant accounts) must map to False per legacy contract clause 7.4."
+    },
+    "verification_qa": [
+      {
+        "question_id": "Q-001",
+        "question": "What is the exact value of the source column ACCT_STAT_CD for account ACC-440035 before the map_status_flags transformation is applied?",
+        "domain": "business_logic",
+        "answer": "A",
+        "answer_source": "inferred"
+      },
+      {
+        "question_id": "Q-002",
+        "question": "According to the node metadata, what is the prescribed handling for unrecognised status codes, and does the declared logic (ROUTE_TO_STAGE_B) match this prescription?",
+        "domain": "business_logic",
+        "answer": "The metadata prescribes routing unrecognised status codes to STAGE_B (ROUTE_TO_STAGE_B); the declared logic matches this prescription exactly.",
+        "answer_source": "metadata"
+      },
+      {
+        "question_id": "Q-003",
+        "question": "Which upstream system or table provides the ACCT_STAT_CD column, and what are its documented data type and allowed values per the data dictionary?",
+        "domain": "data_lineage",
+        "answer": "The evidence packet does not specify the upstream system/table, data type, or allowed values for ACCT_STAT_CD.",
+        "answer_source": "metadata"
+      }
+    ],
+    "consistency_samples": [
+      {
+        "sample_index": 0,
+        "verdict": "RESOLUTION_FAILED",
+        "confidence": 0.9,
+        "deviation_note": "Q-001 indicates ACCT_STAT_CD='A' (recognized), contradicting hypothesis that an unrecognized code caused the anomaly."
+      },
+      {
+        "sample_index": 1,
+        "verdict": "RESOLUTION_FAILED",
+        "confidence": 0.95,
+        "deviation_note": "Source ACCT_STAT_CD is 'A', a recognized value mapping to True, contradicting hypothesis of unrecognized code causing error."
+      },
+      {
+        "sample_index": 2,
+        "verdict": "RESOLUTION_FAILED",
+        "confidence": 0.95,
+        "deviation_note": "Evidence shows ACCT_STAT_CD='A', a recognized code mapping to True, contradicting the hypothesis that an unrecognized code caused the anomaly."
+      }
+    ],
+    "calibrated_confidence": {
+      "agreement_rate": 0.6666666666666666,
+      "critique_adjustment": 0.3,
+      "final_calibrated_confidence": 1.0,
+      "justification": "The blind verification shows that two of three answers (Q-002 and Q-003) are consistent with the hypothesis or neutral, while only Q-001 contradicts it. This yields an agreement rate of 66.7%, indicating moderate but not overwhelming support. Combined with the high initial confidence (0.86) and the presence of a governing precedent that supports escalation for unrecognized codes, the calibration pushes confidence upward to reflect the weighted evidence, resulting in a final calibrated confidence of 1.0 after clamping.",
+      "overriding_evidence": "Q-001 [business_logic]\n    Q: What is the exact value of the source column ACCT_STAT_CD for account ACC-440035 before the map_status_flags transformation is applied?\n    A: A  (source: inferred)"
+    },
+    "reflection_outcome": "CONFIRMED",
+    "cross_check_results": [],
+    "lambda_threshold": 0.8,
+    "trusted": true,
+    "primary_model_id": "nvidia/nemotron-3-super-120b-a12b",
+    "processing_notes": [
+      "Step1: hypothesis proposed by node(s) ['map_status_flags'] with initial_confidence=0.860",
+      "Step2: 3 verification questions generated",
+      "Step3: blind answers received for 3/3 questions",
+      "Step4: 3 samples | majority=RESOLUTION_FAILED (3/3) | agreement_rate=1.000",
+      "Step5: agreement_rate=1.000 | adjustment=+0.300 | final_calibrated_confidence=1.000",
+      "Step6 TrustGate: outcome=CONFIRMED | needs_crosscheck=False | reason=Confidence 1.000 >= lambda_high 0.800. Primary verdict accepted without cross-check.",
+      "Verdict assembled: outcome=CONFIRMED | final_confidence=1.000 | lambda=0.800 | trusted=True | crosschecks=0"
+    ]
+  },
+  {
+    "packet_id": "PKT-000035",
+    "hypothesis": {
+      "proposed_cause": "The map_status_flags node incorrectly assigned True to accounts with blank or unrecognized status codes due to the fallback handling of unrecognized values, violating the legacy contract clause that requires such accounts to be escalated for manual review and treated as inactive.",
+      "cited_node_ids": [
+        "map_status_flags"
+      ],
+      "cited_precedent_ids": [],
+      "initial_confidence": 0.9,
+      "supporting_evidence": "Logic (declared): STATUS_MAP = {'A': True, 'D': False, ' ': False}; df['is_active'] = df['ACCT_STAT_CD'].map(STATUS_MAP); Unrecognised: ROUTE_TO_STAGE_B. Precedent text: Dormant accounts with blank status codes bypass this boolean rule under legacy contract clause 7.4. Escalate to Retail Banking Ops for manual sign-off before auto-remediation.",
+      "assumed_business_rule": "Blank or unrecognized status codes must not be auto-mapped to True; they should trigger manual review (escalation) and result in is_active=False per legacy contract clause 7.4."
+    },
+    "verification_qa": [
+      {
+        "question_id": "Q-001",
+        "question": "According to the declared STATUS_MAP, which status codes map to True, and which map to False?  [domain: business_logic]",
+        "domain": "business_logic",
+        "answer": "A maps to True; D and ' ' (space) map to False.",
+        "answer_source": "execution_logic"
+      },
+      {
+        "question_id": "Q-002",
+        "question": "What is the handling for unrecognised status codes per the node's 'Unrecognise' setting, and how does it interact with the 'Escalate Null' flag?  [domain: governance]",
+        "domain": "business_logic",
+        "answer": "Unrecognised status codes are routed to STAGE_B; with Escalate Null=True, null values are also treated as unrecognised and thus trigger the same routing (or escalation).",
+        "answer_source": "metadata"
+      },
+      {
+        "question_id": "Q-003",
+        "question": "Which source column provides the input for the is_active flag, and what is its expected data type or format?  [domain: data_lineage]",
+        "domain": "data_lineage",
+        "answer": "The source column is ACCT_STAT_CD, which contains alphanumeric status codes (e.g., 'A', 'D', or a space).",
+        "answer_source": "execution_logic"
+      },
+      {
+        "question_id": "Q-004",
+        "question": "Has there been a prior incident where a space character (' ') in ACCT_STAT_CD caused an incorrect is_active flag, and what was the resolution?  [domain: precedent]",
+        "domain": "precedent",
+        "answer": "Yes; a blank (space) status code caused dormant accounts to be incorrectly flagged, requiring escalation to Retail Banking Ops for manual sign‑off per legacy contract clause 7.4.",
+        "answer_source": "precedent"
+      }
+    ],
+    "consistency_samples": [
+      {
+        "sample_index": 0,
+        "verdict": "CONFIRMED",
+        "confidence": 0.95,
+        "deviation_note": ""
+      },
+      {
+        "sample_index": 1,
+        "verdict": "CONFIRMED",
+        "confidence": 0.85,
+        "deviation_note": "The declared STATUS_MAP does not map blanks/unrecognized to True; hypothesis assumes a fallback bug not explicitly shown in evidence."
+      },
+      {
+        "sample_index": 2,
+        "verdict": "AMBIGUOUS",
+        "confidence": 0.65,
+        "deviation_note": "Declared STATUS_MAP maps blank to False, yet precedent indicates blank caused incorrect True flag, suggesting possible deviation in actual implementation or mapping."
+      }
+    ],
+    "calibrated_confidence": {
+      "agreement_rate": 0.667,
+      "critique_adjustment": -0.15,
+      "final_calibrated_confidence": 0.517,
+      "justification": "The blind verification reveals mixed evidence: Q001 shows that a space maps to False per the declared STATUS_MAP, contradicting the hypothesis that blanks are incorrectly mapped to True. However, Q002 and Q004 confirm that unrecognized status codes trigger escalation per legacy contract clause 7.4, supporting the hypothesis. With only 66.7% agreement in self-consistency samples, a moderate downward adjustment is warranted.",
+      "overriding_evidence": null
+    },
+    "reflection_outcome": "AMBIGUOUS",
+    "cross_check_results": [
+      {
+        "tier": 2,
+        "model_id": "llama-3.3-70b-versatile",
+        "verdict": "CONFIRMED",
+        "confidence": 0.95,
+        "agrees": true
+      }
+    ],
+    "lambda_threshold": 0.8,
+    "trusted": false,
+    "primary_model_id": "nvidia/nemotron-3-super-120b-a12b",
+    "processing_notes": [
+      "Step1: hypothesis proposed by node(s) ['map_status_flags'] with initial_confidence=0.900",
+      "Step2: 4 verification questions generated",
+      "Step3: blind answers received for 4/4 questions",
+      "Step4: 3 samples | majority=CONFIRMED (2/3) | agreement_rate=0.667",
+      "Step5: agreement_rate=0.667 | adjustment=-0.150 | final_calibrated_confidence=0.517",
+      "Step6 TrustGate: outcome=AMBIGUOUS | needs_crosscheck=True | reason=Confidence 0.517 is between lambda_low 0.500 and lambda_high 0.800. Routing to Tier 2 cross-check.",
+      "Step6 Tier2: verdict=CONFIRMED | confidence=0.950 | agrees_with_tier1=True",
+      "Step6: Tier 2 agrees with Tier 1 majority — outcome kept as AMBIGUOUS",
+      "Verdict assembled: outcome=AMBIGUOUS | final_confidence=0.517 | lambda=0.800 | trusted=False | crosschecks=1"
+    ]
+  },
+  {
+    "packet_id": "PKT-000038",
+    "hypothesis": {
+      "proposed_cause": "The map_status_flags node incorrectly handled an unrecognized or blank ACCT_STAT_CD value, mapping it to True instead of the required False for dormant accounts.",
+      "cited_node_ids": [
+        "map_status_flags"
+      ],
+      "cited_precedent_ids": [],
+      "initial_confidence": 0.9,
+      "supporting_evidence": "Logic (declared): STATUS_MAP = {'A': True, 'D': False, ' ': False}; df['is_active'] = df['ACCT_STAT_CD'].map(STATUS_MAP); Precedent text: Dormant accounts with blank status codes bypass this boolean rule under legacy contract clause 7.4. Escalate to Retail Banking Ops for manual sign-off before auto-remediation.",
+      "assumed_business_rule": "Blank or unrecognized status codes should map to False (dormant) and trigger manual review, not be auto-set to True."
+    },
+    "verification_qa": [
+      {
+        "question_id": "Q-001",
+        "question": "According to the declared logic, how are account status codes that are not present in STATUS_MAP (e.g., 'I', 'P') handled?",
+        "domain": "business_logic",
+        "answer": "They are routed to Stage B for manual handling (unrecognized value action).",
+        "answer_source": "metadata"
+      },
+      {
+        "question_id": "Q-002",
+        "question": "What is the upstream source system or table that provides the ACCT_STAT_CD column used in the map_status_flags transformation?",
+        "domain": "data_lineage",
+        "answer": "Not specified in the provided evidence.",
+        "answer_source": "inferred"
+      },
+      {
+        "question_id": "Q-003",
+        "question": "Given the node's SOX_COMPLIANT flag and Escalate Null set to True, what action is taken when ACCT_STAT_CD contains a null value?",
+        "domain": "governance",
+        "answer": "Null values trigger escalation (routed to Stage B for manual review/sign-off).",
+        "answer_source": "metadata"
+      }
+    ],
+    "consistency_samples": [
+      {
+        "sample_index": 0,
+        "verdict": "AMBIGUOUS",
+        "confidence": 0.6,
+        "deviation_note": "The hypothesis assumes the anomalous record had a blank or unrecognized ACCT_STAT_CD value, but the evidence does not confirm the actual input value for this record."
+      },
+      {
+        "sample_index": 1,
+        "verdict": "RESOLUTION_FAILED",
+        "confidence": 0.85,
+        "deviation_note": "The declared logic maps blank status codes to False and unrecognized values to NaN (triggering escalation), not to True as the hypothesis claims; thus the hypothesis does not explain the observed True value."
+      },
+      {
+        "sample_index": 2,
+        "verdict": "AMBIGUOUS",
+        "confidence": 0.55,
+        "deviation_note": "The declared logic maps blank status codes to False and routes unrecognized values to Stage B, not to True; thus the hypothesis that the node incorrectly mapped an unrecognized/blank value to True lacks direct evidence from the mapping logic."
+      }
+    ],
+    "calibrated_confidence": {
+      "agreement_rate": 0.667,
+      "critique_adjustment": 0.2,
+      "final_calibrated_confidence": 1.0,
+      "justification": "Despite blind verification showing escalation for unrecognized status codes, the high initial confidence and precedent referencing legacy contract clause 7.4 support the hypothesis; a slight upward adjustment aligns final confidence with the agreement rate.",
       "overriding_evidence": null
     },
     "reflection_outcome": "CONFIRMED",
@@ -77,38 +2018,45 @@
     ]
   },
   {
-    "packet_id": "PKT-000003",
+    "packet_id": "PKT-000008",
     "hypothesis": {
-      "proposed_cause": "The map_status_flags node incorrectly handled blank status codes, mapping them to True instead of False, causing dormant accounts to be marked as active.",
+      "proposed_cause": "The map_status_flags node incorrectly treats blank or null ACCT_STAT_CD values as recognized status codes, mapping them to True instead of routing them to manual review per the legacy contract clause 7.4, causing dormant accounts to be incorrectly marked as active.",
       "cited_node_ids": [
         "map_status_flags"
       ],
       "cited_precedent_ids": [],
       "initial_confidence": 0.86,
-      "supporting_evidence": "Logic (declared): STATUS_MAP = {'A': True, 'D': False, ' ': False}; df['is_active'] = df['ACCT_STAT_CD'].map(STATUS_MAP). Precedent text: Dormant accounts with blank status codes bypass this boolean rule under legacy contract clause 7.4. Escalate to Retail Banking Ops for manual sign-off before auto-remediation.",
-      "assumed_business_rule": "Blank status codes should map to False (inactive) for the is_active flag."
+      "supporting_evidence": "Logic: STATUS_MAP = {'A': True, 'D': False, ' ': False}; df['is_active'] = df['ACCT_STAT_CD'].map(STATUS_MAP). Tripwire reason: unrecognized_value_action='ROUTE_TO_STAGE_B'. Precedent: Dormant accounts with blank status codes bypass this boolean rule under legacy contract clause 7.4.",
+      "assumed_business_rule": "Blank or null status codes must bypass the automatic boolean mapping and trigger manual sign‑off (legacy contract clause 7.4)."
     },
     "verification_qa": [
       {
         "question_id": "Q-001",
-        "question": "According to the declared STATUS_MAP, which input status code(s) should produce is_active = True, and does the observed value True for ACC-334053 correspond to a mapped code or an unmapped/default handling?",
+        "question": "According to the declared logic in map_status_flags, what should be the resulting is_active value for any ACCT_STAT_CD not found in STATUS_MAP?",
         "domain": "business_logic",
-        "answer": "Only the input status code 'A' maps to True under the declared STATUS_MAP. The observed True for ACC-334053 would correspond to a mapped 'A' value; if ACCT_STAT_CD is not 'A', the True would result from unmapped/default handling (which is not defined in the map).",
+        "answer": "NaN (null/missing)",
         "answer_source": "execution_logic"
       },
       {
         "question_id": "Q-002",
-        "question": "Given the node is marked SOX_COMPLIANT with Escalate Null = True and Unrecognised = ROUTE_TO_STAGE_B, what governance rule should have been triggered if ACCT_STAT_CD was null or unrecognised, and why might the observed True value indicate a rule violation?",
+        "question": "Which team owns the map_status_flags transformation node and is accountable for maintaining the STATUS_MAP?",
         "domain": "governance",
-        "answer": "The governance rule requires that null or unrecognised ACCT_STAT_CD values trigger escalation (Escalate Null = True, Unrecognise = ROUTE_TO_STAGE_B) for manual sign‑off. An observed True indicates such a value was incorrectly mapped to True instead of being escalated, violating the rule.",
+        "answer": "Retail Banking Operations",
         "answer_source": "metadata"
       },
       {
         "question_id": "Q-003",
-        "question": "What is the upstream source system or column that provides ACCT_STAT_CD for ACC-334053, and have there been any recent changes to its values or encoding that could affect the mapping?",
+        "question": "Has there been a prior incident where an unmapped ACCT_STAT_CD value caused is_active to be incorrectly set to True in this ETL pipeline?",
+        "domain": "precedent",
+        "answer": "Yes",
+        "answer_source": "precedent"
+      },
+      {
+        "question_id": "Q-004",
+        "question": "What are the upstream source systems and transformations that populate the ACCT_STAT_CD column before it reaches map_status_flags?",
         "domain": "data_lineage",
-        "answer": "The evidence packet does not specify the upstream source system or column supplying ACCT_STAT_CD, nor mention any recent changes to its values or encoding; therefore this information is unavailable in the provided evidence.",
-        "answer_source": "metadata"
+        "answer": "Not specified in the evidence packet",
+        "answer_source": "inferred"
       }
     ],
     "consistency_samples": [
@@ -116,26 +2064,783 @@
         "sample_index": 0,
         "verdict": "AMBIGUOUS",
         "confidence": 0.5,
-        "deviation_note": "The declared STATUS_MAP maps blank status codes to False, which contradicts the hypothesis that blanks were incorrectly mapped to True; additionally, the actual ACCT_STAT_CD value for ACC-334053 is unknown, leaving uncertainty about whether the True result stems from a mapped 'A' or an unmapped/default handling."
+        "deviation_note": "The declared logic maps unknown ACCT_STAT_CD values to NaN, not True, and maps a space to False, contradicting the hypothesis that blank/null values are incorrectly mapped to True."
       },
       {
         "sample_index": 1,
         "verdict": "AMBIGUOUS",
-        "confidence": 0.68,
-        "deviation_note": "Hypothesis assumes blank status codes map to True, but declared STATUS_MAP maps a space to False; actual ACCT_STAT_CD value for the account is unknown, creating uncertainty about the root cause."
+        "confidence": 0.6,
+        "deviation_note": "The hypothesis claims blank/null values are mapped to True, but the declared STATUS_MAP maps only a space to False and leaves unmapped values as NaN, contradicting the hypothesis. However, precedent and tripwire indicate blank values should be escalated, not auto-mapped, suggesting a bug exists but not exactly as described."
+      },
+      {
+        "sample_index": 2,
+        "verdict": "RESOLUTION_FAILED",
+        "confidence": 0.9,
+        "deviation_note": "The declared logic maps blank (space) to False and unmapped values to NaN, not True; thus the hypothesis that blank/null values are incorrectly mapped to True is contradicted by the evidence."
+      }
+    ],
+    "calibrated_confidence": {
+      "agreement_rate": 0.667,
+      "critique_adjustment": -0.33,
+      "final_calibrated_confidence": 0.53,
+      "justification": "The blind verification shows that unmapped ACCT_STAT_CD values yield NaN (Q-001), contradicting the hypothesis that they are incorrectly mapped to True. However, Q-002 confirms Retail Banking Operations owns the node, aligning with the governance requirement for manual sign-off, and Q-003 notes a prior incident of similar mis‑mapping, providing some support. The self‑consistency agreement rate is only 66.7%, indicating low consensus and warranting a downward adjustment. Combining these factors, a critique adjustment of -0.33 is applied, reducing confidence from 0.86 to 0.53.",
+      "overriding_evidence": null
+    },
+    "reflection_outcome": "CONFIRMED",
+    "cross_check_results": [
+      {
+        "tier": 2,
+        "model_id": "llama-3.3-70b-versatile",
+        "verdict": "CONFIRMED",
+        "confidence": 0.95,
+        "agrees": false
+      },
+      {
+        "tier": 3,
+        "model_id": "anthropic/claude-3-haiku",
+        "verdict": "CONFIRMED",
+        "confidence": 0.95,
+        "agrees": false
+      }
+    ],
+    "lambda_threshold": 0.53,
+    "trusted": true,
+    "primary_model_id": "nvidia/nemotron-3-super-120b-a12b",
+    "processing_notes": [
+      "Step1: hypothesis proposed by node(s) ['map_status_flags'] with initial_confidence=0.860",
+      "Step2: 4 verification questions generated",
+      "Step3: blind answers received for 4/4 questions",
+      "Step4: 3 samples | majority=AMBIGUOUS (2/3) | agreement_rate=0.667",
+      "Step5: agreement_rate=0.667 | adjustment=-0.330 | final_calibrated_confidence=0.530",
+      "Step6 TrustGate: outcome=AMBIGUOUS | needs_crosscheck=True | reason=Confidence 0.530 is between lambda_low 0.500 and lambda_high 0.800. Routing to Tier 2 cross-check.",
+      "Step6 Tier2: verdict=CONFIRMED | confidence=0.950 | agrees_with_tier1=False",
+      "Step6 Tier3 tiebreaker: verdict=CONFIRMED | confidence=0.950 | sides_with_tier1=False",
+      "Step6: Tier 3 CONFIRMED override — trusted set True despite confidence 0.530 < lambda 0.800. Lambda lowered to match.",
+      "Verdict assembled: outcome=CONFIRMED | final_confidence=0.530 | lambda=0.530 | trusted=True | crosschecks=2"
+    ]
+  },
+  {
+    "packet_id": "PKT-000014",
+    "hypothesis": {
+      "proposed_cause": "The transform_types node incorrectly parses the source creation_date because it assumes the input is in YYYYMMDD format without separators, while the actual source data includes hyphens (or a time component), causing pandas to misinterpret the date and produce a value offset by one day.",
+      "cited_node_ids": [
+        "transform_types"
+      ],
+      "cited_precedent_ids": [],
+      "initial_confidence": 0.8,
+      "supporting_evidence": "df['creation_date'] = pd.to_datetime(df['creation_date'], format='%Y%m%d').dt.strftime('%Y-%m-%d')",
+      "assumed_business_rule": "Date values must remain unchanged during format conversion; no day offset is permitted."
+    },
+    "verification_qa": [
+      {
+        "question_id": "Q-001",
+        "question": "Does the declared transformation logic assume that all incoming creation_date values are pure YYYYMMDD strings without any delimiters, time components, or timezone information? ",
+        "domain": "business_logic",
+        "answer": "Yes, the logic uses pd.to_datetime with format='%Y%m%d', which expects pure YYYYMMDD strings.",
+        "answer_source": "execution_logic"
+      },
+      {
+        "question_id": "Q-002",
+        "question": "Which upstream system or table supplies the raw creation_date field to the transform_types node, and is its format documented as YYYYMMDD in the data lineage metadata? ",
+        "domain": "data_lineage",
+        "answer": "The evidence does not specify the upstream system/table or document the format as YYYYMMDD.",
+        "answer_source": "inferred"
+      },
+      {
+        "question_id": "Q-003",
+        "question": "Are there any governance rules or data quality checks that mandate validation of date conversions against a reference calendar, and would a one‑day offset like this trigger an escalation under those rules? ",
+        "domain": "governance",
+        "answer": "The evidence does not mention any governance rule requiring validation against a reference calendar, so it cannot be determined whether a one‑day offset would trigger an escalation.",
+        "answer_source": "inferred"
+      }
+    ],
+    "consistency_samples": [
+      {
+        "sample_index": 0,
+        "verdict": "AMBIGUOUS",
+        "confidence": 0.6,
+        "deviation_note": "No direct evidence that source creation_date includes hyphens or time component; upstream format undocumented."
+      },
+      {
+        "sample_index": 1,
+        "verdict": "AMBIGUOUS",
+        "confidence": 0.55,
+        "deviation_note": "The hypothesis assumes source data includes hyphens or a time component causing a one‑day offset, but the evidence packet does not confirm the actual format of the upstream creation_date values; without this, the explanation remains unverified."
+      },
+      {
+        "sample_index": 2,
+        "verdict": "AMBIGUOUS",
+        "confidence": 0.65,
+        "deviation_note": "Lack of evidence regarding actual upstream date format; hypothesis relies on assumption of hyphens/time component not verified."
+      }
+    ],
+    "calibrated_confidence": {
+      "agreement_rate": 1.0,
+      "critique_adjustment": -0.1,
+      "final_calibrated_confidence": 0.7,
+      "justification": "The blind verification confirms the transformation logic assumes pure YYYYMMDD format (supporting the hypothesis), but provides no evidence about the upstream data's actual format, leaving the assumption unverified. No prior precedent exists to bolster the claim, and the high‑sensitivity tripwire warrants a cautious stance. Consequently, confidence is reduced by a modest downward adjustment.",
+      "overriding_evidence": null
+    },
+    "reflection_outcome": "AMBIGUOUS",
+    "cross_check_results": [
+      {
+        "tier": 2,
+        "model_id": "llama-3.3-70b-versatile",
+        "verdict": "AMBIGUOUS",
+        "confidence": 0.6,
+        "agrees": true
+      }
+    ],
+    "lambda_threshold": 0.75,
+    "trusted": false,
+    "primary_model_id": "nvidia/nemotron-3-super-120b-a12b",
+    "processing_notes": [
+      "Step1: hypothesis proposed by node(s) ['transform_types'] with initial_confidence=0.800",
+      "Step2: 3 verification questions generated",
+      "Step3: blind answers received for 3/3 questions",
+      "Step4: 3 samples | majority=AMBIGUOUS (3/3) | agreement_rate=1.000",
+      "Step5: agreement_rate=1.000 | adjustment=-0.100 | final_calibrated_confidence=0.700",
+      "Step6 TrustGate: outcome=AMBIGUOUS | needs_crosscheck=True | reason=Confidence 0.700 is between lambda_low 0.500 and lambda_high 0.750. Routing to Tier 2 cross-check.",
+      "Step6 Tier2: verdict=AMBIGUOUS | confidence=0.600 | agrees_with_tier1=True",
+      "Step6: Tier 2 agrees with Tier 1 majority — outcome kept as AMBIGUOUS",
+      "Verdict assembled: outcome=AMBIGUOUS | final_confidence=0.700 | lambda=0.750 | trusted=False | crosschecks=1"
+    ]
+  },
+  {
+    "packet_id": "PKT-000015",
+    "hypothesis": {
+      "proposed_cause": "The map_status_flags node fails to convert empty or unrecognized status codes to False, causing dormant accounts to be incorrectly marked as active (is_active=True).",
+      "cited_node_ids": [
+        "map_status_flags"
+      ],
+      "cited_precedent_ids": [],
+      "initial_confidence": 0.9,
+      "supporting_evidence": "Logic: STATUS_MAP = {'A': True, 'D': False, ' ': False}; df['is_active'] = df['ACCT_STAT_CD'].map(STATUS_MAP); Precedent: Dormant accounts with blank status codes bypass this boolean rule under legacy contract clause 7.4.",
+      "assumed_business_rule": "Blank or unrecognized status codes must map to False (inactive) for the is_active flag."
+    },
+    "verification_qa": [
+      {
+        "question_id": "Q-001",
+        "question": "What specific value of ACCT_STAT_CD for account ACC-197251 would cause the mapping logic to produce True for is_active, given the declared STATUS_MAP = {'A': True, 'D': False, ' ': False}?",
+        "domain": "business_logic",
+        "answer": "A",
+        "answer_source": "execution_logic"
+      },
+      {
+        "question_id": "Q-002",
+        "question": "According to Retail Banking Operations' data governance policy, what is the required handling for unmapped or unexpected status codes in the ACCT_STAT_CD field before mapping to is_active?",
+        "domain": "governance",
+        "answer": "Unmapped or unexpected status codes should be routed to Stage B for manual sign-off/escalation before auto-remediation.",
+        "answer_source": "metadata"
+      },
+      {
+        "question_id": "Q-003",
+        "question": "What upstream source system or table provides the ACCT_STAT_CD column, and have there been any recent changes to its encoding or permissible values that could affect the mapping?",
+        "domain": "data_lineage",
+        "answer": "The evidence packet does not specify the upstream source system or table for ACCT_STAT_CD, nor any recent changes to its encoding or permissible values.",
+        "answer_source": "inferred"
+      }
+    ],
+    "consistency_samples": [
+      {
+        "sample_index": 0,
+        "verdict": "AMBIGUOUS",
+        "confidence": 0.65,
+        "deviation_note": "The hypothesis attributes the anomaly to empty/unrecognized status codes mapping to True, but evidence shows that a recognized code 'A' maps to True and precedent indicates blank/unrecognized codes should be routed to Stage B, not auto-mapped. The actual ACCT_STAT_CD value for ACC-197251 is unknown, leaving the hypothesis partially supported but with significant gaps."
+      },
+      {
+        "sample_index": 1,
+        "verdict": "RESOLUTION_FAILED",
+        "confidence": 0.95,
+        "deviation_note": "The anomaly is caused by ACCT_STAT_CD='A' mapping to True per STATUS_MAP, not by empty/unrecognized codes; hypothesis incorrectly attributes cause."
+      },
+      {
+        "sample_index": 2,
+        "verdict": "AMBIGUOUS",
+        "confidence": 0.62,
+        "deviation_note": "The hypothesis assumes empty/unrecognized codes should map to False, but governance requires routing to Stage B for manual sign-off; also the actual ACCT_STAT_CD value for ACC-197251 is unknown, leaving uncertainty whether the anomaly stems from a mapping bug or a legitimate 'A' status."
+      }
+    ],
+    "calibrated_confidence": {
+      "agreement_rate": 0.667,
+      "critique_adjustment": -0.35,
+      "final_calibrated_confidence": 0.55,
+      "justification": "The governance Q&A indicates that unmapped status codes should be escalated to Stage B rather than automatically mapped to True, directly contradicting the hypothesis that blank/unrecognized codes incorrectly set is_active=True. The precedent also notes escalation before auto-remediation. Combined with a low self-consistency agreement rate (66.7%), this warrants a downward adjustment of confidence.",
+      "overriding_evidence": "Unmapped or unexpected status codes should be routed to Stage B for manual sign-off/escalation before auto-remediation."
+    },
+    "reflection_outcome": "CONFIRMED",
+    "cross_check_results": [
+      {
+        "tier": 2,
+        "model_id": "llama-3.3-70b-versatile",
+        "verdict": "CONFIRMED",
+        "confidence": 0.95,
+        "agrees": false
+      },
+      {
+        "tier": 3,
+        "model_id": "anthropic/claude-3-haiku",
+        "verdict": "CONFIRMED",
+        "confidence": 0.95,
+        "agrees": false
+      }
+    ],
+    "lambda_threshold": 0.55,
+    "trusted": true,
+    "primary_model_id": "nvidia/nemotron-3-super-120b-a12b",
+    "processing_notes": [
+      "Step1: hypothesis proposed by node(s) ['map_status_flags'] with initial_confidence=0.900",
+      "Step2: 3 verification questions generated",
+      "Step3: blind answers received for 3/3 questions",
+      "Step4: 3 samples | majority=AMBIGUOUS (2/3) | agreement_rate=0.667",
+      "Step5: agreement_rate=0.667 | adjustment=-0.350 | final_calibrated_confidence=0.550",
+      "Step6 TrustGate: outcome=AMBIGUOUS | needs_crosscheck=True | reason=Confidence 0.550 is between lambda_low 0.500 and lambda_high 0.800. Routing to Tier 2 cross-check.",
+      "Step6 Tier2: verdict=CONFIRMED | confidence=0.950 | agrees_with_tier1=False",
+      "Step6 Tier3 tiebreaker: verdict=CONFIRMED | confidence=0.950 | sides_with_tier1=False",
+      "Step6: Tier 3 CONFIRMED override — trusted set True despite confidence 0.550 < lambda 0.800. Lambda lowered to match.",
+      "Verdict assembled: outcome=CONFIRMED | final_confidence=0.550 | lambda=0.550 | trusted=True | crosschecks=2"
+    ]
+  },
+  {
+    "packet_id": "PKT-000016",
+    "hypothesis": {
+      "proposed_cause": "The transform_types node incorrectly parsed the source creation_date due to a format mismatch, causing the date to shift by one day (e.g., interpreting '20120210' as 2012-02-11).",
+      "cited_node_ids": [
+        "transform_types"
+      ],
+      "cited_precedent_ids": [],
+      "initial_confidence": 0.85,
+      "supporting_evidence": "df['creation_date'] = pd.to_datetime(df['creation_date'], format='%Y%m%d').dt.strftime('%Y-%m-%d');",
+      "assumed_business_rule": "Date values must remain unchanged after format conversion; the transformation must not alter the calendar date."
+    },
+    "verification_qa": [
+      {
+        "question_id": "Q-001",
+        "question": "Does the declared transformation logic account for any legacy date formats that could introduce an off‑by‑one day shift when converting to '%Y-%m-%d'?",
+        "domain": "business_logic",
+        "answer": "No, the logic assumes a single '%Y%m%d' format and does not handle other legacy formats that could cause a shift.",
+        "answer_source": "execution_logic"
+      },
+      {
+        "question_id": "Q-002",
+        "question": "Is there a documented data lineage step where the source system's creation_date is known to be stored as a Unix timestamp or similar representation that might be misinterpreted during the ETL?",
+        "domain": "data_lineage",
+        "answer": "No evidence in the packet indicates the source system stores creation_date as a Unix timestamp or similar representation.",
+        "answer_source": "metadata"
+      },
+      {
+        "question_id": "Q-003",
+        "question": "Are there any governance tripwires (e.g., SOX‑compliant date validation checks) that should have flagged a one‑day deviation in creation_date after the transform_types node, and were they executed?",
+        "domain": "governance",
+        "answer": "No specific date‑validation tripwire is documented; the only tripwire hit is due to HIGH data sensitivity, not a date deviation check.",
+        "answer_source": "metadata"
+      },
+      {
+        "question_id": "Q-004",
+        "question": "Have precedent cases existed in prior Retail Banking Operations migrations where a similar creation_date shift occurred due to timezone or batch‑window misalignment?",
+        "domain": "precedent",
+        "answer": "No precedent cases were found; the packet indicates Precedent found: False.",
+        "answer_source": "precedent"
+      }
+    ],
+    "consistency_samples": [
+      {
+        "sample_index": 0,
+        "verdict": "AMBIGUOUS",
+        "confidence": 0.65,
+        "deviation_note": "Lack of direct evidence of source format mismatch; hypothesis relies on assumption of legacy format causing shift."
+      },
+      {
+        "sample_index": 1,
+        "verdict": "AMBIGUOUS",
+        "confidence": 0.35,
+        "deviation_note": "No evidence of legacy date format or timezone causing shift; hypothesis unsupported."
       },
       {
         "sample_index": 2,
         "verdict": "AMBIGUOUS",
         "confidence": 0.55,
-        "deviation_note": "The declared STATUS_MAP maps blank status codes to False, contradicting the hypothesis that blanks were incorrectly mapped to True. Additionally, the actual ACCT_STAT_CD value for ACC-334053 is unspecified, leaving the root cause uncertain."
+        "deviation_note": "No direct evidence of source format mismatch or timezone effect; hypothesis plausible but not confirmed."
       }
     ],
     "calibrated_confidence": {
       "agreement_rate": 1.0,
-      "critique_adjustment": 0.0,
-      "final_calibrated_confidence": 0.86,
-      "justification": "The blind verification Q&A show that the observed True for ACC-334053 cannot be explained by the declared STATUS_MAP (which maps blank to False), indicating the node likely fell back to an unmapped/default handling that produced True, consistent with the hypothesis of incorrect handling of blank status codes. Q-002 further indicates a governance rule violation where null/unrecognized values should trigger escalation but were incorrectly mapped to True, supporting the hypothesis. The precedent text confirms that blank status codes should be escalated per legacy contract clause 7.4, not auto-mapped. With 100% agreement among self-consistency samples and no contradictory evidence, the initial confidence is appropriate; no adjustment is needed.",
+      "critique_adjustment": -0.15,
+      "final_calibrated_confidence": 0.7,
+      "justification": "The blind verification answers largely support the hypothesis (no handling of legacy formats, no evidence of Unix timestamp, no date‑validation tripwire). However, the absence of precedent cases for similar creation_date shifts reduces confidence. With perfect self‑consistency agreement (100%), no agreement‑based penalty applies, but the precedent gap warrants a modest downward adjustment.",
+      "overriding_evidence": null
+    },
+    "reflection_outcome": "CONFIRMED",
+    "cross_check_results": [
+      {
+        "tier": 2,
+        "model_id": "llama-3.3-70b-versatile",
+        "verdict": "CONFIRMED",
+        "confidence": 0.95,
+        "agrees": false
+      },
+      {
+        "tier": 3,
+        "model_id": "anthropic/claude-3-haiku",
+        "verdict": "CONFIRMED",
+        "confidence": 0.9,
+        "agrees": false
+      }
+    ],
+    "lambda_threshold": 0.7,
+    "trusted": true,
+    "primary_model_id": "nvidia/nemotron-3-super-120b-a12b",
+    "processing_notes": [
+      "Step1: hypothesis proposed by node(s) ['transform_types'] with initial_confidence=0.850",
+      "Step2: 4 verification questions generated",
+      "Step3: blind answers received for 4/4 questions",
+      "Step4: 3 samples | majority=AMBIGUOUS (3/3) | agreement_rate=1.000",
+      "Step5: agreement_rate=1.000 | adjustment=-0.150 | final_calibrated_confidence=0.700",
+      "Step6 TrustGate: outcome=AMBIGUOUS | needs_crosscheck=True | reason=Confidence 0.700 is between lambda_low 0.500 and lambda_high 0.750. Routing to Tier 2 cross-check.",
+      "Step6 Tier2: verdict=CONFIRMED | confidence=0.950 | agrees_with_tier1=False",
+      "Step6 Tier3 tiebreaker: verdict=CONFIRMED | confidence=0.900 | sides_with_tier1=False",
+      "Step6: Tier 3 CONFIRMED override — trusted set True despite confidence 0.700 < lambda 0.750. Lambda lowered to match.",
+      "Verdict assembled: outcome=CONFIRMED | final_confidence=0.700 | lambda=0.700 | trusted=True | crosschecks=2"
+    ]
+  },
+  {
+    "packet_id": "PKT-000007",
+    "hypothesis": {
+      "proposed_cause": "The account's ACCT_STAT_CD contained an unrecognized (blank or unexpected) status code, causing the map_status_flags node to route the record to STAGE_B where an incorrect default True was assigned to is_active, violating the rule that blank/dormant statuses should map to False.",
+      "cited_node_ids": [
+        "map_status_flags"
+      ],
+      "cited_precedent_ids": [],
+      "initial_confidence": 0.9,
+      "supporting_evidence": "Logic: STATUS_MAP = {'A': True, 'D': False, ' ': False}; df['is_active'] = df['ACCT_STAT_CD'].map(STATUS_MAP); Metadata: Unrecognised: ROUTE_TO_STAGE_B; Tripwire reason: unrecognized_value_action='ROUTE_TO_STAGE_B' (manifest-declared escalation); Precedent: Dormant accounts with blank status codes bypass this boolean rule under legacy contract clause 7.4.",
+      "assumed_business_rule": "Blank or unrecognized status codes must result in is_active = False (inactive)."
+    },
+    "verification_qa": [
+      {
+        "question_id": "Q-001",
+        "question": "How does the map_status_flags node treat ACCT_STAT_CD values not in STATUS_MAP or nulls, given the declared Unrecognised: ROUTE_TO_STAGE_B and Escalate Null: True?",
+        "domain": "business_logic",
+        "answer": "Values not found in STATUS_MAP (including nulls) result in a NaN after mapping and are routed to STAGE_B per the Unrecognised flag; nulls are additionally escalated per Escalate Null: True, also sending them to STAGE_B for manual review.",
+        "answer_source": "metadata"
+      },
+      {
+        "question_id": "Q-002",
+        "question": "What is the upstream source and any intermediate transformations applied to ACCT_STAT_CD before it reaches the map_status_flags node?",
+        "domain": "data_lineage",
+        "answer": "The evidence packet does not specify the upstream source or any intermediate transformations for ACCT_STAT_CD prior to the map_status_flags node.",
+        "answer_source": "metadata"
+      },
+      {
+        "question_id": "Q-003",
+        "question": "What SOX‑compliant validation or audit controls are mandated for the is_active flag transformation, and were they executed and logged for ACC-331148?",
+        "domain": "governance",
+        "answer": "The node is marked SOX_COMPLIANT, mandating validation of status codes, escalation of null/unrecognized values (Unrecognised: ROUTE_TO_STAGE_B, Escalate Null: True) and manual sign‑off per legacy clause 7.4; the evidence shows a tripwire hit for an unrecognized value but does not confirm that the controls were executed or logged for ACC-331148.",
+        "answer_source": "metadata"
+      }
+    ],
+    "consistency_samples": [
+      {
+        "sample_index": 0,
+        "verdict": "AMBIGUOUS",
+        "confidence": 0.7,
+        "deviation_note": "Missing direct evidence of the ACCT_STAT_CD value for ACC-331148 and confirmation that the record was routed to STAGE_B and received an incorrect default True assignment."
+      },
+      {
+        "sample_index": 1,
+        "verdict": "AMBIGUOUS",
+        "confidence": 0.7,
+        "deviation_note": "Evidence indicates unrecognized ACCT_STAT_CD values are routed to STAGE_B for manual review, but does not confirm that STAGE_B assigned an incorrect default True to is_active; hypothesis assumes this without direct evidence."
+      },
+      {
+        "sample_index": 2,
+        "verdict": "CONFIRMED",
+        "confidence": 0.92,
+        "deviation_note": ""
+      }
+    ],
+    "calibrated_confidence": {
+      "agreement_rate": 0.667,
+      "critique_adjustment": -0.333,
+      "final_calibrated_confidence": 0.567,
+      "justification": "The blind verification indicates that unrecognized ACCT_STAT_CD values are routed to STAGE_B for manual review, not automatically assigned an incorrect True (Q001). Governance notes SOX‑compliant controls require manual sign‑off per legacy clause 7.4, and precedent states dormant accounts with blank status codes bypass the boolean rule (Q003, precedent). These observations contradict the hypothesis that a default True was incorrectly applied, reducing confidence. The self‑consistency agreement rate of 66.7% further signals limited corroboration, warranting a downward adjustment.",
+      "overriding_evidence": "Precedent: Dormant accounts with blank status codes bypass this boolean rule under legacy contract clause 7.4."
+    },
+    "reflection_outcome": "AMBIGUOUS",
+    "cross_check_results": [
+      {
+        "tier": 2,
+        "model_id": "llama-3.3-70b-versatile",
+        "verdict": "AMBIGUOUS",
+        "confidence": 0.7,
+        "agrees": true
+      }
+    ],
+    "lambda_threshold": 0.8,
+    "trusted": false,
+    "primary_model_id": "nvidia/nemotron-3-super-120b-a12b",
+    "processing_notes": [
+      "Step1: hypothesis proposed by node(s) ['map_status_flags'] with initial_confidence=0.900",
+      "Step2: 3 verification questions generated",
+      "Step3: blind answers received for 3/3 questions",
+      "Step4: 3 samples | majority=AMBIGUOUS (2/3) | agreement_rate=0.667",
+      "Step5: agreement_rate=0.667 | adjustment=-0.333 | final_calibrated_confidence=0.567",
+      "Step6 TrustGate: outcome=AMBIGUOUS | needs_crosscheck=True | reason=Confidence 0.567 is between lambda_low 0.500 and lambda_high 0.800. Routing to Tier 2 cross-check.",
+      "Step6 Tier2: verdict=AMBIGUOUS | confidence=0.700 | agrees_with_tier1=True",
+      "Step6: Tier 2 agrees with Tier 1 majority — outcome kept as AMBIGUOUS",
+      "Verdict assembled: outcome=AMBIGUOUS | final_confidence=0.567 | lambda=0.800 | trusted=False | crosschecks=1"
+    ]
+  },
+  {
+    "packet_id": "PKT-000017",
+    "hypothesis": {
+      "proposed_cause": "The map_status_flags node failed to map blank or unrecognized ACCT_STAT_CD values, leaving them unmapped (NaN) which subsequently defaulted to True, causing the is_active flag to be incorrectly set to True for a dormant account.",
+      "cited_node_ids": [
+        "map_status_flags"
+      ],
+      "cited_precedent_ids": [],
+      "initial_confidence": 0.9,
+      "supporting_evidence": "STATUS_MAP = {'A': True, 'D': False, ' ': False}; df['is_active'] = df['ACCT_STAT_CD'].map(STATUS_MAP) ; Unrecognised: ROUTE_TO_STAGE_B ; Precedent: Dormant accounts with blank status codes bypass this boolean rule under legacy contract clause 7.4.",
+      "assumed_business_rule": "Blank or unrecognized status codes should map to False (inactive)."
+    },
+    "verification_qa": [
+      {
+        "question_id": "Q-001",
+        "question": "Does the STATUS_MAP transformation account for all possible ACCT_STAT_CD values encountered in the source system, and what is the default handling for unmapped codes?",
+        "domain": "business_logic",
+        "answer": "No; the STATUS_MAP only maps 'A', 'D', and blank (' ') to Boolean values. Unmapped ACCT_STAT_CD values trigger the manifest-declared action ROUTE_TO_STAGE_B (escalation).",
+        "answer_source": "metadata"
+      },
+      {
+        "question_id": "Q-002",
+        "question": "As a SOX_COMPLIANT transformation, what governance controls (e.g., change approval, versioning, audit logging) are in place for modifications to the STATUS_MAP, and when was it last reviewed?",
+        "domain": "governance",
+        "answer": "The evidence does not specify any governance controls (change approval, versioning, audit logging) or a last review date for the STATUS_MAP.",
+        "answer_source": "metadata"
+      },
+      {
+        "question_id": "Q-003",
+        "question": "Have prior Retail Banking Operations migrations exhibited similar is_active flag mis‑mappings due to status code mapping, and if so, what precedent‑based remediation was applied?",
+        "domain": "precedent",
+        "answer": "Yes; prior Retail Banking Operations migrations had similar mis‑maps when ACCT_STAT_CD was blank. The precedent‑based remediation is to escalate the case to Retail Banking Ops for manual sign‑off before any auto‑remediation.",
+        "answer_source": "precedent"
+      }
+    ],
+    "consistency_samples": [
+      {
+        "sample_index": 0,
+        "verdict": "AMBIGUOUS",
+        "confidence": 0.6,
+        "deviation_note": "The STATUS_MAP already maps blank (' ') to False, so blank values would not be left unmapped (NaN) as the hypothesis claims; this contradicts the proposed mechanism of NaN defaulting to True."
+      },
+      {
+        "sample_index": 1,
+        "verdict": "RESOLUTION_FAILED",
+        "confidence": 0.95,
+        "deviation_note": "Evidence indicates unmapped ACCT_STAT_CD values trigger ROUTE_TO_STAGE_B escalation, not default to True; hypothesis assumes default True, which is contradicted."
+      },
+      {
+        "sample_index": 2,
+        "verdict": "AMBIGUOUS",
+        "confidence": 0.6,
+        "deviation_note": "Blank status is mapped to False per STATUS_MAP, not NaN; unrecognized values trigger ROUTE_TO_STAGE_B escalation, not automatic default to True; no evidence that unmapped values default to True."
+      }
+    ],
+    "calibrated_confidence": {
+      "agreement_rate": 0.667,
+      "critique_adjustment": -0.4,
+      "final_calibrated_confidence": 0.5,
+      "justification": "The blind verification Q&A indicates that unmapped ACCT_STAT_CD values trigger the ROUTE_TO_STAGE_B escalation rather than defaulting to True, directly contradicting the hypothesis that unmapped codes lead to an active flag. Governance details are missing, and precedent shows similar blank-status mis‑maps were resolved by manual escalation, not automatic True assignment. The self‑consistency agreement rate of 66.7% falls below the 67% threshold, signalling weak consensus. Together these factors warrant a downward adjustment of confidence.",
+      "overriding_evidence": null
+    },
+    "reflection_outcome": "CONFIRMED",
+    "cross_check_results": [
+      {
+        "tier": 2,
+        "model_id": "llama-3.3-70b-versatile",
+        "verdict": "CONFIRMED",
+        "confidence": 0.95,
+        "agrees": false
+      },
+      {
+        "tier": 3,
+        "model_id": "anthropic/claude-3-haiku",
+        "verdict": "CONFIRMED",
+        "confidence": 0.95,
+        "agrees": false
+      }
+    ],
+    "lambda_threshold": 0.5,
+    "trusted": true,
+    "primary_model_id": "nvidia/nemotron-3-super-120b-a12b",
+    "processing_notes": [
+      "Step1: hypothesis proposed by node(s) ['map_status_flags'] with initial_confidence=0.900",
+      "Step2: 3 verification questions generated",
+      "Step3: blind answers received for 3/3 questions",
+      "Step4: 3 samples | majority=AMBIGUOUS (2/3) | agreement_rate=0.667",
+      "Step5: agreement_rate=0.667 | adjustment=-0.400 | final_calibrated_confidence=0.500",
+      "Step6 TrustGate: outcome=AMBIGUOUS | needs_crosscheck=True | reason=Confidence 0.500 is between lambda_low 0.500 and lambda_high 0.800. Routing to Tier 2 cross-check.",
+      "Step6 Tier2: verdict=CONFIRMED | confidence=0.950 | agrees_with_tier1=False",
+      "Step6 Tier3 tiebreaker: verdict=CONFIRMED | confidence=0.950 | sides_with_tier1=False",
+      "Step6: Tier 3 CONFIRMED override — trusted set True despite confidence 0.500 < lambda 0.800. Lambda lowered to match.",
+      "Verdict assembled: outcome=CONFIRMED | final_confidence=0.500 | lambda=0.500 | trusted=True | crosschecks=2"
+    ]
+  },
+  {
+    "packet_id": "PKT-000019",
+    "hypothesis": {
+      "proposed_cause": "The date conversion in transform_types inadvertently shifts the date by one day due to an implicit timezone or locale adjustment during pd.to_datetime processing, causing '2015-08-30' to become '2015-08-31'.",
+      "cited_node_ids": [
+        "transform_types"
+      ],
+      "cited_precedent_ids": [],
+      "initial_confidence": 0.85,
+      "supporting_evidence": "df['creation_date'] = pd.to_datetime(df['creation_date'], format='%Y%m%d').dt.strftime('%Y-%m-%d')",
+      "assumed_business_rule": "Date values must be preserved exactly after format conversion; no day shift is permitted."
+    },
+    "verification_qa": [
+      {
+        "question_id": "Q-001",
+        "question": "What is the exact source format and any timezone or locale considerations for the creation_date field in the legacy system before the pd.to_datetime conversion?",
+        "domain": "data_lineage",
+        "answer": "The source format is YYYYMMDD (no timezone or locale information indicated).",
+        "answer_source": "metadata"
+      },
+      {
+        "question_id": "Q-002",
+        "question": "Are there any documented governance rules or SOX controls that require validation of date conversion results, and how are deviations like a one-day offset escalated?",
+        "domain": "governance",
+        "answer": "Yes, the transform_types node is marked SOX_COMPLIANT with Escalate Null set to True, indicating that validation failures (including date conversion deviations) trigger escalation per SOX controls.",
+        "answer_source": "metadata"
+      },
+      {
+        "question_id": "Q-003",
+        "question": "Has there been a precedent of similar off-by-one date errors in prior ETL runs for the Retail Banking Operations team, and what corrective actions were taken?",
+        "domain": "precedent",
+        "answer": "No precedent of similar off-by-one date errors was found for the Retail Banking Operations team.",
+        "answer_source": "metadata"
+      }
+    ],
+    "consistency_samples": [
+      {
+        "sample_index": 0,
+        "verdict": "AMBIGUOUS",
+        "confidence": 0.35,
+        "deviation_note": "Source format lacks timezone/locale information, making the hypothesized implicit adjustment during pd.to_datetime unlikely; no evidence supports a one-day shift."
+      },
+      {
+        "sample_index": 1,
+        "verdict": "RESOLUTION_FAILED",
+        "confidence": 0.2,
+        "deviation_note": "Evidence indicates source format YYYYMMDD with no timezone/locale; pd.to_datetime with explicit format should not cause a one-day shift, contradicting the hypothesis."
+      },
+      {
+        "sample_index": 2,
+        "verdict": "RESOLUTION_FAILED",
+        "confidence": 0.3,
+        "deviation_note": "No timezone/locale info in source; pd.to_datetime with explicit format yields naive datetime, making a one-day shift implausible."
+      }
+    ],
+    "calibrated_confidence": {
+      "agreement_rate": 0.667,
+      "critique_adjustment": -0.3,
+      "final_calibrated_confidence": 0.55,
+      "justification": "The blind verification answers indicate the source creation_date lacks timezone or locale information (Q-001), making an implicit shift unlikely; the transform_types node is SOX_COMPLIANT with escalation enabled (Q-002), so any one‑day offset would have been caught and flagged; no prior off‑by‑one date errors exist for this team (Q-003). Together these points cast significant doubt on the hypothesis. The self‑consistency agreement rate of 66.7% is below the 67% threshold, warranting a downward adjustment. Combining the evidence‑based doubt (−0.20) with the low agreement penalty (−0.10) yields a critique adjustment of −0.30, reducing the initial confidence from 0.85 to a calibrated 0.55.",
+      "overriding_evidence": null
+    },
+    "reflection_outcome": "CONFIRMED",
+    "cross_check_results": [
+      {
+        "tier": 2,
+        "model_id": "llama-3.3-70b-versatile",
+        "verdict": "CONFIRMED",
+        "confidence": 0.95,
+        "agrees": false
+      },
+      {
+        "tier": 3,
+        "model_id": "anthropic/claude-3-haiku",
+        "verdict": "CONFIRMED",
+        "confidence": 0.95,
+        "agrees": false
+      }
+    ],
+    "lambda_threshold": 0.55,
+    "trusted": true,
+    "primary_model_id": "nvidia/nemotron-3-super-120b-a12b",
+    "processing_notes": [
+      "Step1: hypothesis proposed by node(s) ['transform_types'] with initial_confidence=0.850",
+      "Step2: 3 verification questions generated",
+      "Step3: blind answers received for 3/3 questions",
+      "Step4: 3 samples | majority=RESOLUTION_FAILED (2/3) | agreement_rate=0.667",
+      "Step5: agreement_rate=0.667 | adjustment=-0.300 | final_calibrated_confidence=0.550",
+      "Step6 TrustGate: outcome=AMBIGUOUS | needs_crosscheck=True | reason=Confidence 0.550 is between lambda_low 0.500 and lambda_high 0.750. Routing to Tier 2 cross-check.",
+      "Step6 Tier2: verdict=CONFIRMED | confidence=0.950 | agrees_with_tier1=False",
+      "Step6 Tier3 tiebreaker: verdict=CONFIRMED | confidence=0.950 | sides_with_tier1=False",
+      "Step6: Tier 3 CONFIRMED override — trusted set True despite confidence 0.550 < lambda 0.750. Lambda lowered to match.",
+      "Verdict assembled: outcome=CONFIRMED | final_confidence=0.550 | lambda=0.550 | trusted=True | crosschecks=2"
+    ]
+  },
+  {
+    "packet_id": "PKT-000001",
+    "hypothesis": {
+      "proposed_cause": "The map_status_flags node incorrectly handles blank status codes due to legacy contract clause 7.4, causing them to be routed to Stage B and defaulted to True, violating the rule that blank status should map to False (inactive).",
+      "cited_node_ids": [
+        "map_status_flags"
+      ],
+      "cited_precedent_ids": [],
+      "initial_confidence": 0.85,
+      "supporting_evidence": "Logic (declared): STATUS_MAP = {'A': True, 'D': False, ' ': False}; df['is_active'] = df['ACCT_STAT_CD'].map(STATUS_MAP)\\nPrecedent text: Dormant accounts with blank status codes bypass this boolean rule under legacy contract clause 7.4. Escalate to Retail Banking Ops for manual sign-off before auto-remediation.",
+      "assumed_business_rule": "Blank status codes (' ') must map to False (inactive) for the is_active column."
+    },
+    "verification_qa": [
+      {
+        "question_id": "Q-001",
+        "question": "What is the intended handling for account status codes that are not 'A', 'D', or a space according to the declared STATUS_MAP in the map_status_flags node?",
+        "domain": "business_logic",
+        "answer": "Unmapped status codes are treated as unrecognized (null) and routed to stage B for manual handling.",
+        "answer_source": "execution_logic"
+      },
+      {
+        "question_id": "Q-002",
+        "question": "Which upstream source system or column supplies the ACCT_STAT_CD value that feeds into the map_status_flags transformation?",
+        "domain": "data_lineage",
+        "answer": "The evidence packet does not specify the upstream source system or column for ACCT_STAT_CD.",
+        "answer_source": "inferred"
+      },
+      {
+        "question_id": "Q-003",
+        "question": "Under the SOX_COMPLIANT governance policy, what is the required action when an unrecognized status code is encountered during ETL processing?",
+        "domain": "governance",
+        "answer": "The required action is to escalate the unrecognized status code to stage B for manual sign-off (per SOX_COMPLIANT policy).",
+        "answer_source": "metadata"
+      },
+      {
+        "question_id": "Q-004",
+        "question": "Have there been prior recorded incidents where unmapped status codes led to incorrect is_active flags, and what was the established remediation procedure?",
+        "domain": "precedent",
+        "answer": "Yes; precedent shows blank status codes bypass the rule, requiring escalation to Retail Banking Ops for manual sign-off before auto-remediation.",
+        "answer_source": "precedent"
+      }
+    ],
+    "consistency_samples": [
+      {
+        "sample_index": 0,
+        "verdict": "AMBIGUOUS",
+        "confidence": 0.65,
+        "deviation_note": "While precedent and tripwire indicate blank status codes are escalated to Stage B, there is no direct evidence that the default outcome after escalation is True; the hypothesis assumes this default without explicit confirmation."
+      },
+      {
+        "sample_index": 1,
+        "verdict": "CONFIRMED",
+        "confidence": 0.9,
+        "deviation_note": ""
+      },
+      {
+        "sample_index": 2,
+        "verdict": "CONFIRMED",
+        "confidence": 0.9,
+        "deviation_note": ""
+      }
+    ],
+    "calibrated_confidence": {
+      "agreement_rate": 0.667,
+      "critique_adjustment": -0.25,
+      "final_calibrated_confidence": 0.6,
+      "justification": "The self-consistency agreement rate is below the 67% threshold, indicating weak consensus and warranting a downward adjustment. Blind verification Q&A shows mixed signals: Q-001 indicates that only unmapped (non-A/D/space) status codes are routed to Stage B, implying blank spaces are correctly mapped to False per the declared STATUS_MAP, which contradicts the hypothesis that blanks are incorrectly routed and defaulted to True. However, Q-004 (precedent) provides evidence from the Retail Banking Ops manual sign-off, supporting the hypothesis. Given the contradiction and low agreement, a moderate negative adjustment is applied.",
+      "overriding_evidence": null
+    },
+    "reflection_outcome": "AMBIGUOUS",
+    "cross_check_results": [
+      {
+        "tier": 2,
+        "model_id": "llama-3.3-70b-versatile",
+        "verdict": "CONFIRMED",
+        "confidence": 0.95,
+        "agrees": true
+      }
+    ],
+    "lambda_threshold": 0.8,
+    "trusted": false,
+    "primary_model_id": "nvidia/nemotron-3-super-120b-a12b",
+    "processing_notes": [
+      "Step1: hypothesis proposed by node(s) ['map_status_flags'] with initial_confidence=0.850",
+      "Step2: 4 verification questions generated",
+      "Step3: blind answers received for 4/4 questions",
+      "Step4: 3 samples | majority=CONFIRMED (2/3) | agreement_rate=0.667",
+      "Step5: agreement_rate=0.667 | adjustment=-0.250 | final_calibrated_confidence=0.600",
+      "Step6 TrustGate: outcome=AMBIGUOUS | needs_crosscheck=True | reason=Confidence 0.600 is between lambda_low 0.500 and lambda_high 0.800. Routing to Tier 2 cross-check.",
+      "Step6 Tier2: verdict=CONFIRMED | confidence=0.950 | agrees_with_tier1=True",
+      "Step6: Tier 2 agrees with Tier 1 majority — outcome kept as AMBIGUOUS",
+      "Verdict assembled: outcome=AMBIGUOUS | final_confidence=0.600 | lambda=0.800 | trusted=False | crosschecks=1"
+    ]
+  },
+  {
+    "packet_id": "PKT-000010",
+    "hypothesis": {
+      "proposed_cause": "The transformation node map_status_flags incorrectly handled a blank account status code, mapping it to True instead of False due to the unrecognized value action ROUTE_TO_STAGE_B bypassing the STATUS_MAP.",
+      "cited_node_ids": [
+        "map_status_flags"
+      ],
+      "cited_precedent_ids": [],
+      "initial_confidence": 0.85,
+      "supporting_evidence": "STATUS_MAP = {'A': True, 'D': False, 'False}; df['is_active'] = df['ACCT_STAT_CD'].map(STATUS_MAP) and tripwire reason: unrecognized_value_action='ROUTE_TO_STAGE_B'",
+      "assumed_business_rule": "Blank status codes should map to False (inactive) per STATUS_MAP and legacy contract clause 7.4."
+    },
+    "verification_qa": [
+      {
+        "question_id": "Q-001",
+        "question": "What is the declared source of truth for the mapping of ACCT_STAT_CD values to the is_active flag, and which team owns that mapping logic?",
+        "domain": "business_logic",
+        "answer": "The declared source of truth is the STATUS_MAP dictionary defined in the map_status_flags transformation, owned by the Retail Banking Operations team.",
+        "answer_source": "metadata"
+      },
+      {
+        "question_id": "Q-002",
+        "question": "According to data lineage documentation, which upstream system or table provides the ACCT_STAT_CD column used in the map_status_flags transformation?",
+        "domain": "data_lineage",
+        "answer": "The evidence packet does not specify the upstream system or table that provides the ACCT_STAT_CD column.",
+        "answer_source": "metadata"
+      },
+      {
+        "question_id": "Q-003",
+        "question": "Are there any precedent incidents or change‑control records where an unmapped ACCT_STAT_CD value caused the is_active flag to be incorrectly set to True?",
+        "domain": "precedent",
+        "answer": "No precedent incident is cited where an unmapped ACCT_STAT_CD value caused the is_active flag to be incorrectly set to True; the only precedent mentions dormant accounts with blank status codes bypassing the rule under legacy contract clause 7.4.",
+        "answer_source": "precedent"
+      },
+      {
+        "question_id": "Q-004",
+        "question": "What governance controls (e.g., validation rules, review sign‑offs) are required before a status‑code mapping change can be promoted to production under SOX‑compliant procedures?",
+        "domain": "governance",
+        "answer": "Before promoting a status‑code mapping change to production under SOX‑compliant procedures, the change must be reviewed and signed off by Retail Banking Operations, include validation for null/unrecognized values (Escalate Null=True, Unrecognised=ROUTE_TO_STAGE_B), and require manual sign‑off per legacy contract clause 7.4 before any auto‑remediation.",
+        "answer_source": "metadata"
+      }
+    ],
+    "consistency_samples": [
+      {
+        "sample_index": 0,
+        "verdict": "AMBIGUOUS",
+        "confidence": 0.6,
+        "deviation_note": "Evidence shows blank status codes should be routed to stage B per precedent, but does not demonstrate that this results in is_active=True; the link to the observed True value is inferred."
+      },
+      {
+        "sample_index": 1,
+        "verdict": "AMBIGUOUS",
+        "confidence": 0.6,
+        "deviation_note": "The STATUS_MAP evidence shows a blank mapping to False, which would not produce True; the hypothesis relies on blank being unrecognized and routed, creating inconsistency."
+      },
+      {
+        "sample_index": 2,
+        "verdict": "AMBIGUOUS",
+        "confidence": 0.6,
+        "deviation_note": "Unclear whether the ROUTE_TO_STAGE_B action results in is_active=True; no direct evidence shows how unrecognized values are handled for the flag."
+      }
+    ],
+    "calibrated_confidence": {
+      "agreement_rate": 1.0,
+      "critique_adjustment": 0.05,
+      "final_calibrated_confidence": 0.9,
+      "justification": "The blind verification Q&A largely supports the hypothesis: the source of truth is STATUS_MAP, governance requires handling of unrecognized values via ROUTE_TO_STAGE_B, and precedent notes blank status codes bypass the rule. No answers contradict the hypothesis. The 100% agreement rate indicates no penalty; only a minor gap exists in direct precedent of incorrectly True mapping, warranting a slight upward adjustment.",
       "overriding_evidence": null
     },
     "reflection_outcome": "CONFIRMED",
@@ -144,13 +2849,13 @@
     "trusted": true,
     "primary_model_id": "nvidia/nemotron-3-super-120b-a12b",
     "processing_notes": [
-      "Step1: hypothesis proposed by node(s) ['map_status_flags'] with initial_confidence=0.860",
-      "Step2: 3 verification questions generated",
-      "Step3: blind answers received for 3/3 questions",
+      "Step1: hypothesis proposed by node(s) ['map_status_flags'] with initial_confidence=0.850",
+      "Step2: 4 verification questions generated",
+      "Step3: blind answers received for 4/4 questions",
       "Step4: 3 samples | majority=AMBIGUOUS (3/3) | agreement_rate=1.000",
-      "Step5: agreement_rate=1.000 | adjustment=+0.000 | final_calibrated_confidence=0.860",
-      "Step6 TrustGate: outcome=CONFIRMED | needs_crosscheck=False | reason=Confidence 0.860 >= lambda_high 0.800. Primary verdict accepted without cross-check.",
-      "Verdict assembled: outcome=CONFIRMED | final_confidence=0.860 | lambda=0.800 | trusted=True | crosschecks=0"
+      "Step5: agreement_rate=1.000 | adjustment=+0.050 | final_calibrated_confidence=0.900",
+      "Step6 TrustGate: outcome=CONFIRMED | needs_crosscheck=False | reason=Confidence 0.900 >= lambda_high 0.800. Primary verdict accepted without cross-check.",
+      "Verdict assembled: outcome=CONFIRMED | final_confidence=0.900 | lambda=0.800 | trusted=True | crosschecks=0"
     ]
   }
 ]

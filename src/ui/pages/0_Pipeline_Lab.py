@@ -1,0 +1,791 @@
+"""
+0_Pipeline_Lab.py
+==================
+AEGIS Sentinel — Pipeline Test Harness
+
+Interactive Streamlit page that wraps the full validation pipeline
+(synthetic data generation -> flawed ETL -> reconciliation -> causal
+localization -> gatekeeper -> Stage B AI Judge) for controlled
+end-to-end testing and accuracy-log accumulation.
+
+Design:
+  - Stages 1-5 (fast, deterministic) are launched as subprocesses so
+    each script's own path constants resolve correctly with zero import
+    friction or module-level state conflicts.
+  - Stage B (slow, LLM-bound) runs in-process to enable per-packet
+    progress rendering and live results table updates.
+  - Clean-replace semantics: each "Generate & Prepare" run overwrites
+    all intermediate queue files so scenarios are isolated and traceable.
+  - The human review queue (full_review_queue.json) and accuracy log
+    (accuracy_log.csv) are ALWAYS appended, never replaced, so that
+    human decisions accumulate for lambda calibration.
+"""
+
+from __future__ import annotations
+
+import json
+import subprocess
+import sys
+import time
+from datetime import datetime, timezone
+from pathlib import Path
+
+import pandas as pd
+import streamlit as st
+
+# ── Path bootstrap ──────────────────────────────────────────────────────────
+_PAGE_DIR = Path(__file__).parent          # src/ui/pages/
+_SRC_DIR  = _PAGE_DIR.parent.parent        # src/
+_ROOT     = _SRC_DIR.parent                # aegis-sentinel-mvp/
+
+if str(_SRC_DIR) not in sys.path:
+    sys.path.insert(0, str(_SRC_DIR))
+
+# Stage B imports (in-process for per-packet live updates)
+from stage_b.pipeline     import StageBJudge                     # noqa: E402
+from stage_b.schemas      import EvidencePacket, ReflectionOutcome  # noqa: E402
+from stage_b.dashboard_log import append_verdict_row              # noqa: E402
+
+# ── Page config ─────────────────────────────────────────────────────────────
+st.set_page_config(
+    page_title="Pipeline Lab — AEGIS Sentinel",
+    page_icon="🔬",
+    layout="wide",
+)
+
+# ── CSS ─────────────────────────────────────────────────────────────────────
+st.markdown("""
+<style>
+@import url('https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&family=JetBrains+Mono:wght@400;500&display=swap');
+html, body, [class*="css"] { font-family: 'Inter', system-ui, sans-serif !important; }
+
+.stApp { background: #0B1120; color: #E2E8F0; }
+
+section[data-testid="stSidebar"] { background: #0F1929; }
+
+/* Stage pipeline nodes */
+.stage-node {
+    border: 1.5px solid rgba(100,116,139,0.25);
+    border-radius: 12px;
+    padding: 14px 10px;
+    background: rgba(15,25,41,0.7);
+    text-align: center;
+    margin: 4px 2px;
+    transition: all 0.3s ease;
+}
+.stage-done  { border-color: #10B981 !important; background: rgba(16,185,129,0.07) !important; }
+.stage-ready { border-color: #06B6D4 !important; background: rgba(6,182,212,0.07) !important; }
+.stage-wait  { opacity: 0.45; }
+
+.stage-icon  { font-size: 1.4rem; }
+.stage-label { font-size: 11px; font-weight: 600; color: #CBD5E1; margin-top: 6px; line-height: 1.4; }
+
+/* Bug chip */
+.bug-on  { display:inline-block; background:rgba(244,63,94,.12); border:1px solid rgba(244,63,94,.35);
+           border-radius:20px; padding:2px 10px; color:#F43F5E; font-size:11px; font-weight:700; margin:2px; }
+.bug-off { display:inline-block; background:rgba(100,116,139,.1); border:1px solid rgba(100,116,139,.2);
+           border-radius:20px; padding:2px 10px; color:#475569; font-size:11px; font-weight:600; margin:2px;
+           text-decoration:line-through; }
+
+/* Section header */
+.section-hdr {
+    font-size: 13px; font-weight: 700; letter-spacing: .08em; text-transform: uppercase;
+    color: #06B6D4; margin: 0 0 12px;
+}
+
+div[data-testid="metric-container"] {
+    background: rgba(15,25,41,0.75);
+    border: 1px solid rgba(6,182,212,0.15);
+    border-radius: 10px;
+    padding: 12px 16px;
+}
+div[data-testid="stExpander"] { background: rgba(15,25,41,0.6); border-radius: 10px; }
+</style>
+""", unsafe_allow_html=True)
+
+
+# ── Constants ────────────────────────────────────────────────────────────────
+_SCRIPTS: dict[str, Path] = {
+    "generate":   _SRC_DIR / "generate_data.py",
+    "etl":        _SRC_DIR / "flawed_etl_pipeline.py",
+    "reconciler": _SRC_DIR / "reconciler.py",
+    "localizer":  _SRC_DIR / "localizer.py",
+    "gatekeeper": _SRC_DIR / "gatekeeper.py",
+}
+_DATA = _ROOT / "data"
+_QUEUE_PATHS: dict[str, Path] = {
+    "escalation": _DATA / "escalation_queue.json",
+    "fast_track":  _DATA / "fast_track_queue.json",
+    "manual":      _DATA / "manual_investigation_queue.json",
+    "review":      _DATA / "full_review_queue.json",
+}
+_CHECKPOINT_PATH = _DATA / "stage_b_checkpoint.json"
+
+
+# ── Session state ────────────────────────────────────────────────────────────
+def _init_state() -> None:
+    defaults: dict = {
+        "lab_prepared":        False,
+        "lab_stage_b_done":    False,
+        "lab_log":             [],
+        "lab_stage_b_results": [],
+        "lab_scenario_id":     None,
+    }
+    for k, v in defaults.items():
+        if k not in st.session_state:
+            st.session_state[k] = v
+
+
+# ── Helpers ──────────────────────────────────────────────────────────────────
+def _ts() -> str:
+    return datetime.now(timezone.utc).strftime("%H:%M:%S")
+
+
+def _log(msg: str) -> None:
+    st.session_state.lab_log.append(f"[{_ts()}] {msg}")
+
+
+def _count_queue(path: Path) -> int:
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+        return len(data) if isinstance(data, list) else 0
+    except Exception:
+        return 0
+
+
+def _queue_stats() -> dict[str, int]:
+    return {k: _count_queue(v) for k, v in _QUEUE_PATHS.items()}
+
+
+def _run_script(args: list[str], label: str) -> bool:
+    """
+    Run a pipeline script as a subprocess from the project root.
+    Captures combined stdout/stderr and appends lines to the session log.
+    Returns True on success.
+    """
+    import os as _os
+    child_env = {**_os.environ, "PYTHONIOENCODING": "utf-8", "PYTHONUTF8": "1"}
+    result = subprocess.run(
+        [sys.executable] + args,
+        capture_output=True,
+        text=True,
+        cwd=str(_ROOT),
+        encoding="utf-8",
+        errors="replace",
+        env=child_env,
+    )
+    combined = result.stdout or ""
+    if result.stderr and result.stderr.strip():
+        combined += "\n" + result.stderr
+
+    ok = result.returncode == 0
+    badge = "✅" if ok else "❌"
+    _log(f"{badge} {label} (exit={result.returncode})")
+    for line in combined.strip().splitlines():
+        stripped = line.strip()
+        if stripped:
+            _log(f"   {stripped}")
+    return ok
+
+
+# ── Preparation runner ───────────────────────────────────────────────────────
+def _run_preparation(n_accounts: int, seed: int, bugs: dict[str, bool]) -> None:
+    """Execute stages 1–5 (all deterministic, fast) via subprocess."""
+    sid = f"n{n_accounts}_seed{seed}_{datetime.now().strftime('%H%M%S')}"
+    st.session_state.lab_scenario_id = sid
+    _log(f"═══ Scenario {sid} ═══")
+
+    enabled = [k for k, v in bugs.items() if v]
+    disabled = [k for k, v in bugs.items() if not v]
+    _log(f"Bugs ON : {[k for k,v in bugs.items() if v] or ['none']}")
+    _log(f"Bugs OFF: {[k for k,v in bugs.items() if not v] or ['none']}")
+
+    # 1. Generate synthetic data
+    _log("── Stage 1: Generating synthetic data ──")
+    ok = _run_script(
+        [str(_SCRIPTS["generate"]), "--n", str(n_accounts), "--seed", str(seed)],
+        "Data Generator",
+    )
+    if not ok:
+        st.error("Data generation failed — check the execution log.")
+        return
+
+    # 2. Flawed ETL
+    _log("── Stage 2: Running flawed ETL pipeline ──")
+    etl_args = [str(_SCRIPTS["etl"])]
+    _BUG_FLAGS: dict[str, str] = {
+        "vip_balance":           "--vip-bug",
+        "fee_2024":              "--fee-bug",
+        "blank_status":          "--blank-bug",
+        "fee_double_vip":        "--fee-double-vip",
+        "tier_case_fold":        "--tier-case-fold",
+        "date_day_shift":        "--date-day-shift",
+        "balance_precision_drop": "--balance-precision-drop",
+        "customer_name_munge":   "--customer-name-munge",
+    }
+    for key, cli_flag in _BUG_FLAGS.items():
+        if bugs.get(key, False):
+            etl_args.append(cli_flag)
+    ok = _run_script(etl_args, "Flawed ETL Pipeline")
+    if not ok:
+        st.error("ETL pipeline failed — check the execution log.")
+        return
+
+    # 3. Reconciler
+    _log("── Stage 3: Reconciler (discrepancy detection) ──")
+    ok = _run_script([str(_SCRIPTS["reconciler"])], "Reconciler")
+    if not ok:
+        st.error("Reconciler failed — check the execution log.")
+        return
+
+    # 4. Causal Localizer
+    _log("── Stage 4: Causal Localizer (reverse BFS tracing) ──")
+    ok = _run_script([str(_SCRIPTS["localizer"])], "Causal Localizer")
+    if not ok:
+        st.error("Causal Localizer failed — check the execution log.")
+        return
+
+    # 5. Stage A Gatekeeper
+    _log("── Stage 5: Stage A Gatekeeper (sandbox + routing) ──")
+    ok = _run_script([str(_SCRIPTS["gatekeeper"])], "Stage A Gatekeeper")
+    if not ok:
+        st.error("Gatekeeper failed — check the execution log.")
+        return
+
+    st.session_state.lab_prepared = True
+    stats = _queue_stats()
+    _log("═══ Preparation complete ═══")
+    _log(f"   → Stage B (escalation) : {stats['escalation']} packets")
+    _log(f"   → Fast Track (auto)    : {stats['fast_track']} packets")
+    _log(f"   → Manual investigation : {stats['manual']} packets")
+
+
+# ── Stage B runner ───────────────────────────────────────────────────────────
+def _run_stage_b(
+    limit: int,
+    progress_ph,
+    results_ph,
+    status_ph,
+) -> None:
+    """
+    Run Stage B AI Judge in-process for per-packet live progress.
+    Appends verdicts to full_review_queue.json and accuracy_log.csv.
+    """
+    q_path      = _QUEUE_PATHS["escalation"]
+    review_path = _QUEUE_PATHS["review"]
+
+    if not q_path.exists() or _count_queue(q_path) == 0:
+        st.warning("Escalation queue is empty — run preparation first.")
+        return
+
+    all_raw: list[dict] = json.loads(q_path.read_text(encoding="utf-8"))
+
+    # If all previous results in session state were errors, clear them to restart fresh from packet 1
+    if st.session_state.lab_stage_b_results and all("ERROR" in r.get("Outcome", "") for r in st.session_state.lab_stage_b_results):
+        st.session_state.lab_stage_b_results = []
+
+    # Skip already-displayed packets (from earlier "Run More" within same scenario)
+    already_done = len(st.session_state.lab_stage_b_results)
+    pending = all_raw[already_done: already_done + limit]
+
+    if not pending:
+        st.info("No new packets to process in this scenario. Re-run preparation to generate a fresh queue.")
+        return
+
+    _log(f"─── Stage B: processing {len(pending)} packets (offset={already_done}) ───")
+
+    # Load existing review queue (append-only)
+    existing_review: list[dict] = []
+    if review_path.exists():
+        try:
+            existing_review = json.loads(review_path.read_text(encoding="utf-8"))
+        except Exception:
+            pass
+
+    judge = StageBJudge()
+    new_results: list[dict] = list(st.session_state.lab_stage_b_results)  # carry forward
+
+    for i, raw in enumerate(pending):
+        pid = raw.get("packet_id", f"PKT-{already_done + i:06d}")
+        status_ph.info(f"⚙️  Processing **{pid}** ({already_done + i + 1} / {already_done + len(pending)})…")
+
+        t0 = time.perf_counter()
+        try:
+            packet = EvidencePacket.model_validate(raw)
+
+            # Smart Cache Check: Reuse saved verdict if already processed in full_review_queue.json
+            existing_v_dict = next((r for r in existing_review if r.get("packet_id") == pid), None)
+            if existing_v_dict and existing_v_dict.get("reflection_outcome") in ("CONFIRMED", "AMBIGUOUS"):
+                try:
+                    verdict = StageBVerdict.model_validate(existing_v_dict)
+                    elapsed = 0.01
+                except Exception:
+                    verdict = judge.evaluate(packet)
+                    elapsed = time.perf_counter() - t0
+            else:
+                verdict = judge.evaluate(packet)
+                elapsed = time.perf_counter() - t0
+
+            # Write to accuracy_log.csv
+            append_verdict_row(verdict, packet, processing_time_s=elapsed)
+
+            # Append/upsert to review queue (skip hard failures — no useful review data)
+            if verdict.reflection_outcome != ReflectionOutcome.RESOLUTION_FAILED:
+                v_dict = verdict.model_dump(mode="json")
+                # Replace existing record for this packet_id if present, else append
+                existing_index = next((idx for idx, r in enumerate(existing_review) if r.get("packet_id") == verdict.packet_id), None)
+                if existing_index is not None:
+                    existing_review[existing_index] = v_dict
+                else:
+                    existing_review.append(v_dict)
+
+                review_path.write_text(
+                    json.dumps(existing_review, indent=2, ensure_ascii=False),
+                    encoding="utf-8",
+                )
+
+            conf = verdict.calibrated_confidence.final_calibrated_confidence
+            outcome_emoji = {
+                "CONFIRMED":        "✅",
+                "AMBIGUOUS":        "🟡",
+                "RESOLUTION_FAILED": "❌",
+            }.get(verdict.reflection_outcome.value, "❓")
+
+            tiers_list = ["1"] + [str(c.tier) for c in verdict.cross_check_results]
+            tiers_used_str = f"Tier {','.join(sorted(set(tiers_list)))}"
+
+            new_results.append({
+                "Packet ID":   verdict.packet_id,
+                "Outcome":     f"{outcome_emoji} {verdict.reflection_outcome.value}",
+                "Confidence":  f"{conf:.3f}",
+                "Trusted":     "Yes" if verdict.trusted else "No",
+                "λ Applied":   f"{verdict.lambda_threshold:.2f}",
+                "Tiers Used":  tiers_used_str,
+                "Time (s)":    round(elapsed, 1),
+            })
+            _log(f"   {pid} → {verdict.reflection_outcome.value} | conf={conf:.3f} | trusted={verdict.trusted}")
+
+        except Exception as exc:
+            import traceback as _tb
+            elapsed = time.perf_counter() - t0
+            tb_str  = _tb.format_exc()
+            _log(f"   ⚠️ ERROR on {pid}: {type(exc).__name__}: {exc}")
+            for line in tb_str.splitlines():
+                _log(f"      {line}")
+            new_results.append({
+                "Packet ID":  pid,
+                "Outcome":    "⛔ ERROR",
+                "Confidence": "-",
+                "Trusted":    "No",
+                "λ Applied":  "-",
+                "Tiers Used": "-",
+                "Time (s)":   round(elapsed, 1),
+            })
+
+        # Live UI updates
+        pct = (i + 1) / len(pending)
+        progress_ph.progress(pct, text=f"Packet {already_done + i + 1} of {already_done + len(pending)}")
+        results_ph.dataframe(pd.DataFrame(new_results), use_container_width=True, hide_index=True)
+        st.session_state.lab_stage_b_results = new_results
+
+    status_ph.empty()
+    st.session_state.lab_stage_b_done = True
+
+    confirmed = sum(1 for r in new_results if "CONFIRMED" in r["Outcome"])
+    ambiguous = sum(1 for r in new_results if "AMBIGUOUS" in r["Outcome"])
+    failed    = sum(1 for r in new_results if "RESOLUTION_FAILED" in r["Outcome"])
+    errors    = sum(1 for r in new_results if "ERROR" in r["Outcome"])
+    _log(f"─── Stage B complete ───")
+    _log(f"   CONFIRMED={confirmed} | AMBIGUOUS={ambiguous} | FAILED={failed} | ERRORS={errors}")
+    _log(f"   accuracy_log.csv and full_review_queue.json updated.")
+
+
+# ── Main layout ──────────────────────────────────────────────────────────────
+def main() -> None:
+    _init_state()
+
+    # ── Header ────────────────────────────────────────────────────────────
+    st.markdown(
+        "<span style='font-size:10px;font-weight:700;letter-spacing:.12em;text-transform:uppercase;"
+        "color:#06B6D4;background:rgba(6,182,212,.1);border:1px solid rgba(6,182,212,.25);"
+        "border-radius:20px;padding:3px 12px;'>🔬 Pipeline Test Harness</span>",
+        unsafe_allow_html=True,
+    )
+    st.markdown(
+        "<h1 style='font-size:2rem;font-weight:800;margin:8px 0 2px;'>AEGIS Pipeline Lab</h1>"
+        "<p style='color:#64748B;margin:0 0 8px;font-size:14px;'>"
+        "Generate synthetic data → inject bugs → run the full validation pipeline → accumulate human reviews</p>",
+        unsafe_allow_html=True,
+    )
+
+    if st.session_state.lab_scenario_id:
+        st.caption(f"🏷️ Active scenario: `{st.session_state.lab_scenario_id}`")
+
+    st.divider()
+
+    # ═══════════════════════════════════════════════════════════════════════
+    # STEP 1 — Scenario Configuration
+    # ═══════════════════════════════════════════════════════════════════════
+    step1_label = "⚙️  Step 1 — Configure & Generate Scenario"
+    if st.session_state.lab_prepared:
+        step1_label += "  ✅"
+
+    with st.expander(step1_label, expanded=not st.session_state.lab_prepared):
+        mode = st.radio(
+            "Data source",
+            ["🔬 Generate synthetic data", "📂 Skip generation — use existing files in data/"],
+            horizontal=True,
+            label_visibility="collapsed",
+        )
+
+        if "Generate" in mode:
+            col_n, col_s = st.columns([3, 1])
+            with col_n:
+                n_accounts = st.slider(
+                    "Number of accounts",
+                    min_value=100, max_value=10_000, value=500, step=100,
+                    help="More accounts = more anomalies per run. 500 is fast (~30s); 5000 is thorough (~2 min).",
+                )
+            with col_s:
+                seed = st.number_input("Seed", value=42, min_value=0, max_value=99_999, step=1,
+                                       help="Fixing the seed makes this scenario fully reproducible.")
+
+            # ── Bug Groups ───────────────────────────────────────────────
+            st.markdown("**Inject ETL Bugs** — grouped by expected gatekeeper routing outcome:")
+
+            # Group 1: Stage B
+            st.markdown(
+                "<div style='font-size:11px;font-weight:700;color:#F59E0B;letter-spacing:.06em;'"
+                "text-transform:uppercase;margin:10px 0 4px;'>🟠 Routes to Stage B (AI Judge required)</div>",
+                unsafe_allow_html=True,
+            )
+            b1, b2, b3, b4 = st.columns(4)
+            with b1:
+                bug_vip = st.checkbox(
+                    "VIP Balance ×10",
+                    value=True,
+                    help="Node 1 · transform_types — VIP CURR_BAL divided by 10 instead of 100 → 10× inflated balance. HIGH sensitivity.",
+                )
+                st.caption("Node 1 · balance · HIGH")
+            with b2:
+                bug_fee = st.checkbox(
+                    "Fee $15 for 2024",
+                    value=True,
+                    help="Node 2 · apply_monthly_fees — 2024 accounts charged $15 instead of $12. HIGH sensitivity.",
+                )
+                st.caption("Node 2 · balance · HIGH")
+            with b3:
+                bug_blank = st.checkbox(
+                    "Blank Status → Active",
+                    value=True,
+                    help="Node 3 · map_status_flags — blank ACCT_STAT_CD maps to True instead of False. ROUTE_TO_STAGE_B tripwire.",
+                )
+                st.caption("Node 3 · is_active · tripwire")
+            with b4:
+                bug_double_fee = st.checkbox(
+                    "VIP Double Fee ($24)",
+                    value=False,
+                    help="Node 2 · apply_monthly_fees — VIP accounts charged $24 instead of $12. HIGH sensitivity.",
+                )
+                st.caption("Node 2 · balance · HIGH")
+
+            b5, b6, _, __ = st.columns(4)
+            with b5:
+                bug_date = st.checkbox(
+                    "Date Day +1 Shift",
+                    value=False,
+                    help="Node 1 · transform_types — creation_date shifted forward by 1 day. Sandbox confirms transform_types → STAGE_B via HIGH.",
+                )
+                st.caption("Node 1 · creation_date · HIGH")
+            with b6:
+                bug_precision = st.checkbox(
+                    "Balance Cents Dropped",
+                    value=False,
+                    help="Node 4 · enrich_account_tier — balance truncated to whole dollars (e.g. 1234.56 → 1234.00). Sandbox confirms transform_types → STAGE_B via HIGH.",
+                )
+                st.caption("Node 4 · balance · HIGH")
+
+            st.markdown(
+                "<div style='font-size:11px;font-weight:700;color:#10B981;letter-spacing:.06em;'"
+                "text-transform:uppercase;margin:10px 0 4px;'>🟢 Routes to Fast Track (auto-resolved)</div>",
+                unsafe_allow_html=True,
+            )
+            ft1, ft2, ft3, ft4 = st.columns(4)
+            with ft1:
+                bug_tier = st.checkbox(
+                    "Tier Label Lowercase",
+                    value=False,
+                    help="Node 4 · enrich_account_tier — account_tier output in lowercase (vip/standard/basic). "
+                         "Declared logic (str.upper()) confirms this node as single culprit. LOW sensitivity → FAST_TRACK.",
+                )
+                st.caption("Node 4 · account_tier · LOW")
+
+            st.markdown(
+                "<div style='font-size:11px;font-weight:700;color:#F43F5E;letter-spacing:.06em;'"
+                "text-transform:uppercase;margin:10px 0 4px;'>🔴 Routes to Manual Investigation</div>",
+                unsafe_allow_html=True,
+            )
+            mi1, mi2, mi3, mi4 = st.columns(4)
+            with mi1:
+                bug_name = st.checkbox(
+                    "Customer Name Truncated",
+                    value=False,
+                    help="Node 4 · enrich_account_tier — customer_name truncated to 8 chars. "
+                         "customer_name is NOT declared in any manifest node's target_fields → "
+                         "suspect_trace=[] → reproduced_by=[] → MANUAL INVESTIGATION.",
+                )
+                st.caption("Undeclared field · no manifest node")
+
+            active_bugs = {
+                "vip_balance":           bug_vip,
+                "fee_2024":              bug_fee,
+                "blank_status":          bug_blank,
+                "fee_double_vip":        bug_double_fee,
+                "date_day_shift":        bug_date,
+                "balance_precision_drop": bug_precision,
+                "tier_case_fold":        bug_tier,
+                "customer_name_munge":   bug_name,
+            }
+            total_active = sum(active_bugs.values())
+            stage_b_count  = sum([bug_vip, bug_fee, bug_blank, bug_double_fee, bug_date, bug_precision])
+            fast_count     = sum([bug_tier])
+            manual_count   = sum([bug_name])
+            st.caption(
+                f"**{total_active}/8 bugs active** — "
+                f"🟠 {stage_b_count} Stage B · "
+                f"🟢 {fast_count} Fast Track · "
+                f"🔴 {manual_count} Manual"
+            )
+
+            st.markdown("")
+            if st.button(
+                "▶  Generate & Prepare Full Pipeline",
+                type="primary",
+                use_container_width=True,
+                help="Runs: data generator → flawed ETL → reconciler → localizer → gatekeeper (~20–120 s)",
+            ):
+                st.session_state.lab_prepared        = False
+                st.session_state.lab_stage_b_done    = False
+                st.session_state.lab_stage_b_results = []
+                st.session_state.lab_log             = []
+
+                with st.spinner("Running pipeline stages 1–5…"):
+                    _run_preparation(
+                        n_accounts=n_accounts,
+                        seed=seed,
+                        bugs=active_bugs,
+                    )
+                st.rerun()
+
+        else:  # use existing files
+            st.info(
+                "Pipeline Lab will use whatever files already exist in `data/`. "
+                "Ensure `data/escalation_queue.json` is populated before running Stage B.",
+                icon="📂",
+            )
+            if st.button("✅ Mark preparation as complete", type="secondary"):
+                st.session_state.lab_prepared     = True
+                st.session_state.lab_scenario_id  = "existing_data"
+                st.session_state.lab_stage_b_done = False
+                st.session_state.lab_stage_b_results = []
+                _log("Using existing data files — generation skipped.")
+                st.rerun()
+
+    # ═══════════════════════════════════════════════════════════════════════
+    # Pipeline status strip
+    # ═══════════════════════════════════════════════════════════════════════
+    st.markdown("#### Pipeline Status")
+
+    # Metric cards
+    stats = _queue_stats()
+    m1, m2, m3, m4 = st.columns(4)
+    m1.metric("→ Stage B (escalation)",     stats["escalation"],
+              help="Tripwires or ambiguity detected — sent to AI Judge")
+    m2.metric("Fast Track (auto-resolved)", stats["fast_track"],
+              help="Math-confirmed, no tripwires — no AI needed")
+    m3.metric("Manual Investigation",       stats["manual"],
+              help="Zero causal nodes reproduced the anomaly")
+    m4.metric("In Review Queue",            stats["review"],
+              help="Stage B verdicts awaiting human confirmation")
+
+    # Stage flow nodes
+    prep_done  = st.session_state.lab_prepared
+    stage_b_done = st.session_state.lab_stage_b_done
+
+    stage_defs = [
+        ("📊", "Data\nGenerator"),
+        ("🔴", "Flawed\nETL"),
+        ("🔍", "Reconciler"),
+        ("🕸️", "Causal\nLocalizer"),
+        ("⚙️", "Gatekeeper"),
+        ("🤖", "Stage B\nAI Judge"),
+    ]
+    cols = st.columns(len(stage_defs))
+    for idx, (col, (icon, label)) in enumerate(zip(cols, stage_defs)):
+        is_last = idx == len(stage_defs) - 1
+        if is_last:
+            done = stage_b_done
+            ready = prep_done and not stage_b_done
+        else:
+            done = prep_done
+            ready = False
+
+        css_class = "stage-done" if done else ("stage-ready" if ready else "stage-wait")
+        status_icon = "✅" if done else ("🔵" if ready else "⏳")
+        col.markdown(
+            f"<div class='stage-node {css_class}'>"
+            f"<div class='stage-icon'>{icon}</div>"
+            f"<div class='stage-label' style='white-space:pre-line'>{label}</div>"
+            f"<div style='font-size:16px;margin-top:6px'>{status_icon}</div>"
+            f"</div>",
+            unsafe_allow_html=True,
+        )
+
+    st.divider()
+
+    # ═══════════════════════════════════════════════════════════════════════
+    # STEP 2 — Stage B Runner
+    # ═══════════════════════════════════════════════════════════════════════
+    st.markdown("#### 🤖 Step 2 — Stage B: AI Judge")
+
+    if not prep_done:
+        st.info("Complete Step 1 first to populate the escalation queue.", icon="🔒")
+    else:
+        esc_count = stats["escalation"]
+        already_done = len(st.session_state.lab_stage_b_results)
+        remaining    = max(0, esc_count - already_done)
+
+        if esc_count == 0:
+            st.warning(
+                "The escalation queue is empty — all anomalies were either fast-tracked "
+                "or sent to manual investigation. Try enabling more bug types in Step 1.",
+                icon="⚠️",
+            )
+        elif remaining == 0:
+            st.success(
+                f"All {esc_count} packets in this scenario have been processed.",
+                icon="✅",
+            )
+        else:
+            max_limit = min(remaining, 200)
+            lc, rc = st.columns([4, 1])
+            with lc:
+                limit = st.slider(
+                    "Packets to process in this run",
+                    min_value=1,
+                    max_value=max_limit,
+                    value=min(20, max_limit),
+                    help=f"{remaining} unprocessed packets remaining in escalation queue.",
+                )
+            with rc:
+                st.metric("Remaining", remaining)
+
+            st.caption(
+                f"**Estimated time:** {limit * 2}–{limit * 4} min "
+                f"(~2–3 min per packet, single LLM call per step). "
+                "Results appear packet-by-packet in real time."
+            )
+
+            col_run, col_retry, col_reset = st.columns([3, 2, 2])
+            with col_run:
+                if st.button(
+                    "▶  Run Stage B AI Judge",
+                    type="primary",
+                    disabled=stage_b_done and remaining == 0,
+                    use_container_width=True,
+                ):
+                    st.session_state.lab_stage_b_done = False
+                    progress_ph = st.progress(0, text="Starting Stage B…")
+                    results_ph  = st.empty()
+                    status_ph   = st.empty()
+                    _run_stage_b(limit, progress_ph, results_ph, status_ph)
+                    progress_ph.empty()
+                    st.rerun()
+            with col_retry:
+                has_errors = any("ERROR" in r.get("Outcome", "") for r in st.session_state.lab_stage_b_results)
+                if st.button(
+                    "🔄 Retry Errors Only",
+                    use_container_width=True,
+                    disabled=not has_errors,
+                    help="Filter out error rows and re-run Stage B only for failed packets.",
+                ):
+                    st.session_state.lab_stage_b_results = [
+                        r for r in st.session_state.lab_stage_b_results if "ERROR" not in r.get("Outcome", "")
+                    ]
+                    st.session_state.lab_stage_b_done = False
+                    progress_ph = st.progress(0, text="Retrying failed packets…")
+                    results_ph  = st.empty()
+                    status_ph   = st.empty()
+                    _run_stage_b(limit, progress_ph, results_ph, status_ph)
+                    progress_ph.empty()
+                    st.rerun()
+            with col_reset:
+                if st.button(
+                    "🗑️ Reset Session",
+                    use_container_width=True,
+                    help="Clear session results table and restart Stage B from packet 1 of the queue.",
+                ):
+                    st.session_state.lab_stage_b_results = []
+                    st.session_state.lab_stage_b_done    = False
+                    st.rerun()
+
+        # ── Results table (persisted in session state) ─────────────────
+        if st.session_state.lab_stage_b_results:
+            results = st.session_state.lab_stage_b_results
+            r_confirmed = sum(1 for r in results if "CONFIRMED" in r.get("Outcome", ""))
+            r_ambiguous = sum(1 for r in results if "AMBIGUOUS" in r.get("Outcome", ""))
+            r_failed    = sum(1 for r in results if "RESOLUTION_FAILED" in r.get("Outcome", ""))
+
+            st.markdown("##### Results This Session")
+            ra, rb, rc_ = st.columns(3)
+            ra.metric("CONFIRMED",         r_confirmed)
+            rb.metric("AMBIGUOUS",         r_ambiguous)
+            rc_.metric("RESOLUTION_FAILED", r_failed)
+
+            st.dataframe(
+                pd.DataFrame(results),
+                use_container_width=True,
+                hide_index=True,
+            )
+
+            if stage_b_done:
+                st.success(
+                    f"✅ Stage B complete. {len(results)} verdict(s) written to "
+                    "`data/full_review_queue.json` and `data/accuracy_log.csv`.",
+                )
+                st.info(
+                    "Switch to the **Causal Workspace** (main app page in the sidebar) "
+                    "to review verdicts, run What-If simulations, and submit human decisions.",
+                    icon="🖥️",
+                )
+
+                bc1, bc2 = st.columns(2)
+                with bc1:
+                    if remaining > 0 and st.button("▶  Run More Packets", type="secondary"):
+                        st.session_state.lab_stage_b_done = False
+                        st.rerun()
+                with bc2:
+                    if st.button("🔄 New Scenario (reset Stage B)", type="secondary"):
+                        st.session_state.lab_stage_b_done    = False
+                        st.session_state.lab_stage_b_results = []
+                        st.rerun()
+
+    st.divider()
+
+    # ═══════════════════════════════════════════════════════════════════════
+    # Execution Log
+    # ═══════════════════════════════════════════════════════════════════════
+    log = st.session_state.lab_log
+    log_label = f"📋 Execution Log  ({len(log)} lines)"
+    with st.expander(log_label, expanded=bool(log)):
+        if log:
+            st.code("\n".join(log), language="log")
+            if st.button("🗑️  Clear Log", type="secondary", key="clear_log"):
+                st.session_state.lab_log = []
+                st.rerun()
+        else:
+            st.caption("No activity yet. Run Step 1 to begin.")
+
+
+if __name__ == "__main__":
+    main()

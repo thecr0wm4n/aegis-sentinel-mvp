@@ -231,7 +231,17 @@ def _render_sidebar(queue: list[dict]) -> str | None:
         st.caption("Select an anomaly to begin investigation.")
         st.markdown("")
 
-        for record in pending:
+        # Deduplicate pending records by packet_id (keep latest entry)
+        seen_pids = set()
+        deduped_pending = []
+        for r in reversed(pending):
+            pid = r.get("packet_id")
+            if pid and pid not in seen_pids:
+                seen_pids.add(pid)
+                deduped_pending.append(r)
+        deduped_pending.reverse()
+
+        for idx, record in enumerate(deduped_pending):
             pid     = record["packet_id"]
             outcome = record.get("reflection_outcome", "UNKNOWN")
             trusted = record.get("trusted", False)
@@ -245,7 +255,7 @@ def _render_sidebar(queue: list[dict]) -> str | None:
 
             if st.button(
                 f"{icon}  {pid}   {conf:.0%}",
-                key=f"sel_{pid}",
+                key=f"sel_{pid}_{idx}",
                 use_container_width=True,
                 type="secondary",
             ):

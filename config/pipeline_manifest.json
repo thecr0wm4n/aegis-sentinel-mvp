@@ -23,7 +23,8 @@
         },
         "governance_tags": {
           "data_sensitivity": "HIGH",
-          "regulatory_scope": "SOX_COMPLIANT"
+          "regulatory_scope": "SOX_COMPLIANT",
+          "routing_note": "Financial field (balance). HIGH sensitivity — any anomaly requires human sign-off."
         },
         "routing_tripwires": {
           "escalate_if_null": true,
@@ -48,7 +49,8 @@
         },
         "governance_tags": {
           "data_sensitivity": "HIGH",
-          "regulatory_scope": "SOX_COMPLIANT"
+          "regulatory_scope": "SOX_COMPLIANT",
+          "routing_note": "Financial field (balance deduction). HIGH sensitivity — systematic fee errors require AI review."
         },
         "routing_tripwires": {
           "escalate_if_null": true,
@@ -72,12 +74,39 @@
           "owner_team": "Retail Banking Operations"
         },
         "governance_tags": {
-          "data_sensitivity": "HIGH",
-          "regulatory_scope": "SOX_COMPLIANT"
+          "data_sensitivity": "MEDIUM",
+          "regulatory_scope": "SOX_COMPLIANT",
+          "routing_note": "Account lifecycle flag. MEDIUM sensitivity — single confirmed culprit with no precedent override can be fast-tracked."
         },
         "routing_tripwires": {
           "escalate_if_null": true,
           "unrecognized_value_action": "ROUTE_TO_STAGE_B"
+        }
+      }
+    },
+    {
+      "node_id": "enrich_account_tier",
+      "node_type": "transformation",
+      "depends_on": [
+        "DB2_CUST_MASTER.account_tier"
+      ],
+      "target_fields": [
+        "snowflake.account_tier"
+      ],
+      "execution_logic": "df['account_tier'] = df['account_tier'].str.upper().str.strip()",
+      "metadata": {
+        "business_context": {
+          "intent": "Normalize account tier labels to uppercase for consistent downstream segmentation.",
+          "owner_team": "Customer Data Platform"
+        },
+        "governance_tags": {
+          "data_sensitivity": "LOW",
+          "regulatory_scope": "INTERNAL",
+          "routing_note": "Categorical label, no financial impact. LOW sensitivity — clean single-culprit trace fast-tracks automatically."
+        },
+        "routing_tripwires": {
+          "escalate_if_null": false,
+          "unrecognized_value_action": "FAIL"
         }
       }
     }

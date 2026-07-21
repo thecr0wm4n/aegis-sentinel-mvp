@@ -739,7 +739,7 @@ class StageBJudge:
                 "These verdicts conflict. As the final arbiter, provide your independent verdict."
             ),
         )
-        tier3_model   = os.environ.get("STAGE_B_TIER3_MODEL", "anthropic/claude-3.5-sonnet")
+        tier3_model   = os.environ.get("STAGE_B_TIER3_MODEL", "anthropic/claude-sonnet-5")
         tier3_agrees  = (tier3_sample.verdict == tier1_majority)
         tier3_result  = CrossCheckResult(
             tier=3,

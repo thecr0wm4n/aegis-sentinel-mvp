@@ -43,7 +43,14 @@ from dataclasses import dataclass, field
 from typing import Any, Optional, Type, TypeVar
 
 from dotenv import load_dotenv
-from openai import OpenAI, APIStatusError, APIConnectionError
+from openai import (
+    OpenAI,
+    APIStatusError,
+    APIConnectionError,
+    APITimeoutError,
+    RateLimitError,
+    ServerError,
+)
 from pydantic import BaseModel, ValidationError
 from tenacity import (
     retry,
@@ -208,21 +215,23 @@ _THINK_TAG_RE = re.compile(r"<think>.*?</think>", re.DOTALL | re.IGNORECASE)
 
 def _strip_thinking_tokens(raw: str) -> str:
     """
-    Removes <think>...</think> blocks from the model's raw output and
-    extracts the first valid JSON object or array from the remainder.
+    Removes <think>...</think> blocks from the model's raw output, extracts
+    the JSON object or array, and sanitises control characters using json.loads(strict=False).
 
     Strategy:
         1. Strip all <think>…</think> blocks via regex.
         2. Strip surrounding whitespace / markdown fences (```json … ```).
-        3. If the remaining text is valid JSON, return it.
-        4. Otherwise, attempt to find the first '{' … '}' balanced object.
+        3. Parse candidate JSON with json.loads(strict=False) to fix unescaped control chars.
+        4. Re-serialize with json.dumps() for strict Pydantic parsing.
 
     Args:
         raw: Raw string content from a streaming or non-streaming completion.
 
     Returns:
-        Cleaned string ready for ``model_validate_json()``.
+        Cleaned, compliant JSON string ready for ``model_validate_json()``.
     """
+    import json as _json
+
     # Step 1 — Remove thinking blocks
     cleaned = _THINK_TAG_RE.sub("", raw).strip()
 
@@ -230,17 +239,21 @@ def _strip_thinking_tokens(raw: str) -> str:
     cleaned = re.sub(r"^```(?:json)?\s*", "", cleaned, flags=re.IGNORECASE)
     cleaned = re.sub(r"\s*```$", "", cleaned).strip()
 
-    # Step 3 — If it looks like valid JSON already, return it
-    if cleaned.startswith(("{", "[")):
-        return cleaned
+    # Step 3 — Extract candidate JSON
+    candidate = cleaned
+    if not candidate.startswith(("{", "[")):
+        match = re.search(r"(\{.*\}|\[.*\])", cleaned, re.DOTALL)
+        if match:
+            candidate = match.group(1).strip()
 
-    # Step 4 — Extract first balanced JSON object from arbitrary prose
-    match = re.search(r"(\{.*\}|\[.*\])", cleaned, re.DOTALL)
-    if match:
-        return match.group(1).strip()
+    # Step 4 — Sanitise control characters via permissive json.loads
+    try:
+        parsed = _json.loads(candidate, strict=False)
+        return _json.dumps(parsed, ensure_ascii=False)
+    except Exception:
+        pass
 
-    # Last resort — return as-is and let Pydantic produce the error
-    return cleaned
+    return candidate
 
 
 # ---------------------------------------------------------------------------
@@ -421,6 +434,7 @@ class JudgeModelGateway:
             self._clients[config.tier_key] = OpenAI(
                 base_url=config.base_url,
                 api_key=config.api_key,
+                timeout=60.0,
             )
         return self._clients[config.tier_key]
 
@@ -466,7 +480,7 @@ class JudgeModelGateway:
         """
         Wraps the raw API call + validation in a two-layer retry strategy:
 
-        Layer 1 (outer) — tenacity exp back-off on 429/5xx.
+        Layer 1 (outer) — tenacity exp back-off on 429/5xx/timeouts.
         Layer 2 (inner) — single self-correction pass on ValidationError.
 
         For streaming tiers the raw content is passed through
@@ -475,7 +489,9 @@ class JudgeModelGateway:
         max_retries = int(os.environ.get("STAGE_B_MAX_RETRIES", "3"))
 
         @retry(
-            retry=retry_if_exception_type((RateLimitError, ServerError)),
+            retry=retry_if_exception_type(
+                (RateLimitError, ServerError, APIConnectionError, APITimeoutError)
+            ),
             stop=stop_after_attempt(max_retries),
             wait=wait_exponential(multiplier=1, min=1, max=16),
             before_sleep=_log_retry_attempt,
@@ -507,8 +523,8 @@ class JudgeModelGateway:
                 prompt_tokens, output_tokens, config.uses_streaming,
             )
 
-            # Strip thinking tokens before validation
-            clean_content = _strip_thinking_tokens(content) if config.uses_streaming else content
+            # Strip thinking tokens, markdown fences, and control chars before validation
+            clean_content = _strip_thinking_tokens(content)
 
             # --- Schema validation (single self-correction pass) ---
             try:
@@ -539,13 +555,14 @@ class JudgeModelGateway:
                         client, config, correction_messages,
                         temperature_override=temperature_override,
                     )
-                    corrected_content = _strip_thinking_tokens(corrected_content)
                 else:
                     raw_corrected = self._raw_api_call(
                         client, config, correction_messages, response_format,
                         temperature_override=temperature_override,
                     )
                     corrected_content = raw_corrected.choices[0].message.content or ""
+
+                corrected_content = _strip_thinking_tokens(corrected_content)
 
                 logger.info(
                     "[Gateway] Self-correction call | %s | latency=%.0fms",
