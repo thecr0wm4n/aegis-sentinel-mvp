@@ -153,6 +153,46 @@ def _count_queue(path: Path) -> int:
         return 0
 
 
+def _inject_test_packets() -> int:
+    """
+    Prepend the hand-crafted ambiguous test packets (AMB-000001 … AMB-000004)
+    to data/escalation_queue.json so they are processed first by Stage B.
+
+    Safe to call multiple times: stale AMB packets are removed before re-injection.
+    Returns the number of packets injected.
+    """
+    amb_path   = _ROOT / "data" / "ambiguous_test_packets.json"
+    queue_path = _QUEUE_PATHS["escalation"]
+
+    if not amb_path.exists():
+        return 0
+
+    try:
+        amb = json.loads(amb_path.read_text(encoding="utf-8-sig"))
+    except Exception:
+        try:
+            amb = json.loads(amb_path.read_text(encoding="utf-8"))
+        except Exception:
+            return 0
+
+    existing: list = []
+    if queue_path.exists():
+        try:
+            existing = json.loads(queue_path.read_text(encoding="utf-8"))
+        except Exception:
+            existing = []
+
+    # Remove any previously injected AMB packets to avoid duplicates
+    existing = [p for p in existing if not p.get("packet_id", "").startswith("AMB-")]
+
+    # Prepend so they are processed first
+    combined = amb + existing
+    queue_path.write_text(
+        json.dumps(combined, indent=2, ensure_ascii=False), encoding="utf-8"
+    )
+    return len(amb)
+
+
 def _queue_stats() -> dict[str, int]:
     return {k: _count_queue(v) for k, v in _QUEUE_PATHS.items()}
 
@@ -284,15 +324,16 @@ def _run_stage_b(
     if st.session_state.lab_stage_b_results and all("ERROR" in r.get("Outcome", "") for r in st.session_state.lab_stage_b_results):
         st.session_state.lab_stage_b_results = []
 
-    # Skip already-displayed packets (from earlier "Run More" within same scenario)
-    already_done = len(st.session_state.lab_stage_b_results)
-    pending = all_raw[already_done: already_done + limit]
+    # Skip already-displayed packets (from earlier "Run More" or successful runs)
+    done_pids = {r.get("Packet ID") for r in st.session_state.lab_stage_b_results}
+    pending = [raw for raw in all_raw if raw.get("packet_id") not in done_pids][:limit]
+    already_done = len(done_pids)
 
     if not pending:
         st.info("No new packets to process in this scenario. Re-run preparation to generate a fresh queue.")
         return
 
-    _log(f"─── Stage B: processing {len(pending)} packets (offset={already_done}) ───")
+    _log(f"─── Stage B: processing {len(pending)} packets (already completed {already_done}) ───")
 
     # Load existing review queue (append-only)
     existing_review: list[dict] = []
@@ -307,7 +348,7 @@ def _run_stage_b(
 
     for i, raw in enumerate(pending):
         pid = raw.get("packet_id", f"PKT-{already_done + i:06d}")
-        status_ph.info(f"⚙️  Processing **{pid}** ({already_done + i + 1} / {already_done + len(pending)})…")
+        status_ph.info(f"⚙️  Processing **{pid}** (Pending {i + 1} / {len(pending)})…")
 
         t0 = time.perf_counter()
         try:
@@ -384,7 +425,7 @@ def _run_stage_b(
 
         # Live UI updates
         pct = (i + 1) / len(pending)
-        progress_ph.progress(pct, text=f"Packet {already_done + i + 1} of {already_done + len(pending)}")
+        progress_ph.progress(pct, text=f"Processing {i + 1} of {len(pending)} pending packets")
         results_ph.dataframe(pd.DataFrame(new_results), use_container_width=True, hide_index=True)
         st.session_state.lab_stage_b_results = new_results
 
@@ -686,7 +727,7 @@ def main() -> None:
                 "Results appear packet-by-packet in real time."
             )
 
-            col_run, col_retry, col_reset = st.columns([3, 2, 2])
+            col_run, col_retry, col_inject, col_reset = st.columns([3, 2, 2, 2])
             with col_run:
                 if st.button(
                     "▶  Run Stage B AI Judge",
@@ -709,6 +750,7 @@ def main() -> None:
                     disabled=not has_errors,
                     help="Filter out error rows and re-run Stage B only for failed packets.",
                 ):
+                    error_count = sum(1 for r in st.session_state.lab_stage_b_results if "ERROR" in r.get("Outcome", ""))
                     st.session_state.lab_stage_b_results = [
                         r for r in st.session_state.lab_stage_b_results if "ERROR" not in r.get("Outcome", "")
                     ]
@@ -716,9 +758,32 @@ def main() -> None:
                     progress_ph = st.progress(0, text="Retrying failed packets…")
                     results_ph  = st.empty()
                     status_ph   = st.empty()
-                    _run_stage_b(limit, progress_ph, results_ph, status_ph)
+                    _run_stage_b(error_count, progress_ph, results_ph, status_ph)
                     progress_ph.empty()
                     st.rerun()
+            with col_inject:
+                if st.button(
+                    "🧪 Inject Tier 3 Test Packets",
+                    use_container_width=True,
+                    help=(
+                        "Prepend AMB-000001 … AMB-000004 (hand-crafted ambiguous packets) "
+                        "to the escalation queue to test Tier 2/3 escalation. "
+                        "Then set the slider to 4 and click Run Stage B."
+                    ),
+                ):
+                    n = _inject_test_packets()
+                    if n:
+                        st.success(
+                            f"✅ {n} ambiguous test packets injected at the top of the "
+                            "escalation queue. Set slider to {n} and click ▶ Run Stage B."
+                        )
+                        _log(f"Injected {n} AMB test packets at top of escalation queue.")
+                        st.rerun()
+                    else:
+                        st.error(
+                            "data/ambiguous_test_packets.json not found. "
+                            "Run the pipeline at least once to generate it."
+                        )
             with col_reset:
                 if st.button(
                     "🗑️ Reset Session",

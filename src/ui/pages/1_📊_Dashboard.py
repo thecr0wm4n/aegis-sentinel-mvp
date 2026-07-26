@@ -139,11 +139,12 @@ def _load_log() -> pd.DataFrame:
     if _LOG_CSV.exists():
         real_df = pd.read_csv(_LOG_CSV)
 
-    # Add human_agreement_flag if absent (defaults to 1 for trusted verdicts)
+    # human_agreement_flag is set ONLY when a human reviewer explicitly confirms or
+    # overrides a verdict in the resolution tab (via update_human_agreement() in
+    # dashboard_log.py). Rows with an empty flag are unevaluated — we keep them as
+    # NaN so they are naturally excluded from pandas mean/count aggregations.
     if "human_agreement_flag" not in real_df.columns:
-        real_df["human_agreement_flag"] = real_df.get(
-            "trusted", pd.Series(dtype=bool)
-        ).astype(int)
+        real_df["human_agreement_flag"] = float("nan")
 
     real_df["_synthetic"] = False
 
@@ -188,7 +189,7 @@ def _load_log() -> pd.DataFrame:
     ).fillna(0.5)
     combined["human_agreement_flag"] = pd.to_numeric(
         combined["human_agreement_flag"], errors="coerce"
-    ).fillna(0)
+    )  # rows without a human review remain NaN — excluded from mean/count naturally
     combined["trusted"] = combined["trusted"].astype(bool)
     return combined
 

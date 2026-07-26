@@ -17,6 +17,8 @@ from __future__ import annotations
 
 import json
 import math
+import os
+import re
 import sys
 from datetime import datetime, timezone
 from pathlib import Path
@@ -34,9 +36,23 @@ for p in [str(_SRC), str(_ROOT)]:
 from dotenv import load_dotenv
 load_dotenv(_ROOT / ".env")
 
+# ── Proxy Sanitization ───────────────────────────────────────────────────────
+# httpx 0.28 (used by openai and huggingface_hub) cannot parse bare IPv6
+# entries (e.g. '::1') in NO_PROXY. It crashes trying to parse them as URLs.
+# We must sanitize this globally before any library instantiates an httpx.Client.
+_bad_ipv6 = re.compile(r'^[0-9a-fA-F:]+:[0-9a-fA-F]*(/\d+)?$')
+for _var in ("NO_PROXY", "no_proxy"):
+    _val = os.environ.get(_var, "")
+    if _val:
+        _clean = ",".join(e for e in _val.split(",") if not _bad_ipv6.match(e.strip()))
+        if _clean != _val:
+            os.environ[_var] = _clean
+
 # ── Local imports ────────────────────────────────────────────────────────────
 from gatekeeper import evaluate_sandbox                        # noqa: E402
 from memory.precedent_store import PrecedentMemory, PrecedentRecord  # noqa: E402
+from stage_b.dashboard_log import update_human_agreement, load_reviewed_history  # noqa: E402
+from stage_b.trust_gate import CalibrationRecalculator          # noqa: E402
 
 # ── Data paths ───────────────────────────────────────────────────────────────
 _DATA           = _ROOT / "data"
@@ -209,6 +225,37 @@ def _save_review_queue(records: list[dict]) -> None:
     with open(_REVIEW_QUEUE, "w", encoding="utf-8") as f:
         json.dump(records, f, indent=2, default=str)
     load_review_queue.clear()
+
+
+# ────────────────────────────────────────────────────────────────────────
+# λ Recalibration
+# ────────────────────────────────────────────────────────────────────────
+
+def _maybe_recalibrate_lambda() -> None:
+    """
+    After a human commits a review decision, attempt to recalibrate the lambda
+    threshold using CalibrationRecalculator.
+
+    Requires >= 20 human-reviewed rows in accuracy_log.csv to proceed.
+    The new lambda is written to os.environ so _compute_lambda() picks it up
+    for subsequent pipeline runs within this server process.
+    A Streamlit toast notification informs the reviewer of the result.
+    """
+    history = load_reviewed_history()
+    n = len(history)
+    if n < 20:
+        st.toast(
+            f"λ recalibration deferred — {n}/20 human reviews collected so far.",
+            icon="📊",
+        )
+        return
+
+    new_lambda = CalibrationRecalculator().recompute_lambda(history)
+    os.environ["STAGE_B_LAMBDA_THRESHOLD"] = str(round(new_lambda, 4))
+    st.toast(
+        f"λ recalibrated to {new_lambda:.3f} from {n} genuine human reviews.",
+        icon="📊",
+    )
 
 
 # ===========================================================================
@@ -714,6 +761,8 @@ def _tab_resolution(verdict: dict, packet: dict, all_records: list[dict]) -> Non
                 ),
             )
             memory.save_precedent(record)
+            update_human_agreement(pid, agreed=True)
+            _maybe_recalibrate_lambda()
             _dismiss_packet(pid, all_records)
             st.success(f"✅ Verdict confirmed and saved to Precedent Memory by {reviewer}.")
             st.balloons()
@@ -800,6 +849,8 @@ def _commit_override(
         human_correction_note=correction_text,
     )
     memory.save_precedent(record)
+    update_human_agreement(pid, agreed=False)
+    _maybe_recalibrate_lambda()
     _dismiss_packet(pid, all_records)
     st.success(f"✅ Override saved to Precedent Memory by {reviewer}. Anomaly resolved.")
     st.balloons()

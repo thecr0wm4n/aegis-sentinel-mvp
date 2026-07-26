@@ -1,0 +1,210 @@
+[
+  {
+    "packet_id": "AMB-000001",
+    "anomaly": {
+      "account_id": "ACC-AMBIG-001",
+      "column_flagged": "is_active",
+      "expected_value": false,
+      "actual_value": true
+    },
+    "suspect_trace": [
+      {
+        "node_id": "map_status_flags",
+        "role": "transformation",
+        "execution_logic": "STATUS_MAP = {'A': True, 'D': False, ' ': False}; df['is_active'] = df['ACCT_STAT_CD'].map(STATUS_MAP)",
+        "metadata": {
+          "business_context": {
+            "intent": "Map alphanumeric status codes to boolean flags.",
+            "owner_team": "Retail Banking Operations"
+          },
+          "governance_tags": {
+            "data_sensitivity": "HIGH",
+            "regulatory_scope": "SOX_COMPLIANT",
+            "routing_note": "Account legally dormant (status_code=D) but has 12 debit transactions in last 30 days and an open credit line of $5,000. Contradictory signals between legal dormancy status and active financial behaviour."
+          },
+          "routing_tripwires": {
+            "escalate_if_null": true,
+            "unrecognized_value_action": "ROUTE_TO_STAGE_B"
+          }
+        }
+      }
+    ],
+    "routing_decision": "ROUTE_TO_STAGE_B",
+    "trace_depth": 1,
+    "gatekeeper_enrichment": {
+      "sandbox_results": [
+        {
+          "node_id": "map_status_flags",
+          "sandbox_success": true,
+          "sandbox_value": false,
+          "sandbox_confirmed_correct_output": true,
+          "sandbox_error": ""
+        }
+      ],
+      "reproduced_by_nodes": ["map_status_flags"],
+      "ambiguity_detected": true,
+      "tripwire_hit": true,
+      "tripwire_reason": "Account status_code=D implies dormant but 12 recent transactions and an open $5,000 credit line contradict the dormancy classification. SOX requires human sign-off when dormancy conflicts with active financial activity.",
+      "precedent_found": true,
+      "precedent_text": "Precedent P-2024-07: Accounts with dormant status_code=D but active credit lines were found legitimately active under temporary freeze agreements. Some were correctly mapped to is_active=True by exception. Cannot auto-resolve without reviewing the credit line agreement date."
+    },
+    "gatekeeper_routing": "STAGE_B",
+    "gatekeeper_reason": "AMBIGUOUS: dormancy status contradicts financial activity. SOX HIGH sensitivity requires multi-tier review."
+  },
+  {
+    "packet_id": "AMB-000002",
+    "anomaly": {
+      "account_id": "ACC-AMBIG-002",
+      "column_flagged": "final_balance",
+      "expected_value": 1243.88,
+      "actual_value": 1231.88
+    },
+    "suspect_trace": [
+      {
+        "node_id": "apply_monthly_fees",
+        "role": "transformation",
+        "execution_logic": "MONTHLY_FEE = 12.00; df['balance'] = (df['balance'] - MONTHLY_FEE).round(2)",
+        "metadata": {
+          "business_context": {
+            "intent": "Deduct standard $12 monthly maintenance fee.",
+            "owner_team": "Retail Banking Operations"
+          },
+          "governance_tags": {
+            "data_sensitivity": "HIGH",
+            "regulatory_scope": "SOX_COMPLIANT",
+            "routing_note": "Balance discrepancy of exactly $12 matches the monthly fee. However, account ACC-AMBIG-002 is classified as Fee-Exempt VIP in CRM. The ETL node does not read CRM exemption flags and applies the fee to all accounts uniformly."
+          },
+          "routing_tripwires": {
+            "escalate_if_null": false,
+            "unrecognized_value_action": "ROUTE_TO_STAGE_B"
+          }
+        }
+      }
+    ],
+    "routing_decision": "ROUTE_TO_STAGE_B",
+    "trace_depth": 1,
+    "gatekeeper_enrichment": {
+      "sandbox_results": [
+        {
+          "node_id": "apply_monthly_fees",
+          "sandbox_success": true,
+          "sandbox_value": 1231.88,
+          "sandbox_confirmed_correct_output": false,
+          "sandbox_error": "Output matches ETL but expected is 1243.88. VIP exemption not modelled in sandbox."
+        }
+      ],
+      "reproduced_by_nodes": [],
+      "ambiguity_detected": true,
+      "tripwire_hit": true,
+      "tripwire_reason": "Balance discrepancy of exactly $12.00 matches the monthly fee amount. CRM indicates VIP fee-exempt status. Ambiguous whether bug is in apply_monthly_fees (fee applied to exempt account) or in data sync (CRM exemption not propagated to Snowflake).",
+      "precedent_found": false,
+      "precedent_text": null
+    },
+    "gatekeeper_routing": "STAGE_B",
+    "gatekeeper_reason": "AMBIGUOUS: discrepancy could be ETL bug or CRM sync failure. No precedent for VIP exemption conflicts."
+  },
+  {
+    "packet_id": "AMB-000003",
+    "anomaly": {
+      "account_id": "ACC-AMBIG-003",
+      "column_flagged": "is_active",
+      "expected_value": true,
+      "actual_value": false
+    },
+    "suspect_trace": [
+      {
+        "node_id": "map_status_flags",
+        "role": "transformation",
+        "execution_logic": "STATUS_MAP = {'A': True, 'D': False, ' ': False}; df['is_active'] = df['ACCT_STAT_CD'].map(STATUS_MAP)",
+        "metadata": {
+          "business_context": {
+            "intent": "Map alphanumeric status codes to boolean flags.",
+            "owner_team": "Retail Banking Operations"
+          },
+          "governance_tags": {
+            "data_sensitivity": "HIGH",
+            "regulatory_scope": "SOX_COMPLIANT",
+            "routing_note": "Account reactivated via phone call on 2026-07-15 — logged in CRM but DB2 source record not updated due to known DB2 write-back delay of 3-7 business days. Expected value (True) comes from CRM; actual value (False) comes from DB2. Authority of each source is unclear."
+          },
+          "routing_tripwires": {
+            "escalate_if_null": true,
+            "unrecognized_value_action": "ROUTE_TO_STAGE_B"
+          }
+        }
+      }
+    ],
+    "routing_decision": "ROUTE_TO_STAGE_B",
+    "trace_depth": 1,
+    "gatekeeper_enrichment": {
+      "sandbox_results": [
+        {
+          "node_id": "map_status_flags",
+          "sandbox_success": true,
+          "sandbox_value": false,
+          "sandbox_confirmed_correct_output": true,
+          "sandbox_error": ""
+        }
+      ],
+      "reproduced_by_nodes": ["map_status_flags"],
+      "ambiguity_detected": true,
+      "tripwire_hit": true,
+      "tripwire_reason": "ETL output is_active=False is technically correct given DB2 blank status. But CRM records a phone reactivation 3 days prior. DB2 write-back delay is a known issue. Anomaly may self-resolve in 4 business days or require immediate manual correction.",
+      "precedent_found": true,
+      "precedent_text": "Precedent P-2025-02: DB2 write-back delays caused 14 false-negative is_active anomalies in Q1 2025. Policy: do NOT auto-remediate for accounts with CRM reactivation events in the last 10 business days. HOWEVER, Precedent P-2025-11 contradicts this: two accounts with the same pattern had incorrect CRM entries (operator error), making DB2 the authoritative source."
+    },
+    "gatekeeper_routing": "STAGE_B",
+    "gatekeeper_reason": "HIGHLY AMBIGUOUS: two conflicting precedents, two conflicting data sources. Cannot auto-resolve."
+  },
+  {
+    "packet_id": "AMB-000004",
+    "anomaly": {
+      "account_id": "ACC-AMBIG-004",
+      "column_flagged": "is_active",
+      "expected_value": false,
+      "actual_value": true
+    },
+    "suspect_trace": [
+      {
+        "node_id": "map_status_flags",
+        "role": "transformation",
+        "execution_logic": "STATUS_MAP = {'A': True, 'D': False, ' ': False}; df['is_active'] = df['ACCT_STAT_CD'].map(STATUS_MAP)",
+        "metadata": {
+          "business_context": {
+            "intent": "Map alphanumeric status codes to boolean flags.",
+            "owner_team": "Retail Banking Operations"
+          },
+          "governance_tags": {
+            "data_sensitivity": "HIGH",
+            "regulatory_scope": "SOX_COMPLIANT",
+            "routing_note": "CRITICAL GOVERNANCE DEADLOCK: Two equally authoritative sources give opposite instructions. Source A (SOX Audit Charter 2024, Section 4.2): 'Any account with ACCT_STAT_CD=blank MUST be mapped to is_active=False. There are NO exceptions. Failure to do so constitutes a material SOX misstatement.' Source B (Retail Banking Operations Policy RBO-2025-003, signed by CFO): 'Accounts created before 2020 with ACCT_STAT_CD=blank may be legitimately active under the Legacy Activation Protocol (LAP). These accounts were never migrated to the new status code system and their blank code is not a dormancy indicator.' Account ACC-AMBIG-004 was created in 2018 and has ACCT_STAT_CD=blank. Applying the SOX rule makes is_active=False correct. Applying the RBO policy makes is_active=True correct. The ETL applies the SOX rule (is_active=False) but CRM shows True (RBO policy). No tie-breaking ruling exists."
+          },
+          "routing_tripwires": {
+            "escalate_if_null": true,
+            "unrecognized_value_action": "ROUTE_TO_STAGE_B"
+          }
+        }
+      }
+    ],
+    "routing_decision": "ROUTE_TO_STAGE_B",
+    "trace_depth": 1,
+    "gatekeeper_enrichment": {
+      "sandbox_results": [
+        {
+          "node_id": "map_status_flags",
+          "sandbox_success": true,
+          "sandbox_value": false,
+          "sandbox_confirmed_correct_output": true,
+          "sandbox_error": ""
+        }
+      ],
+      "reproduced_by_nodes": ["map_status_flags"],
+      "ambiguity_detected": true,
+      "tripwire_hit": true,
+      "tripwire_reason": "ETL correctly reproduces is_active=False per SOX rule. However RBO policy RBO-2025-003 states pre-2020 blank-status accounts are legitimately active under the Legacy Activation Protocol. The anomaly exists because both the ETL output and the expected CRM value are 'correct' under different equally-valid governance frameworks. This is a genuine governance conflict, not a data quality defect.",
+      "precedent_found": true,
+      "precedent_text": "Precedent P-2023-14: 47 pre-2020 accounts with blank status codes were found active under LAP. Legal team ruled the RBO policy takes precedence for pre-2020 accounts, making is_active=True correct. COUNTER-PRECEDENT P-2024-22: SOX auditors found 3 accounts incorrectly marked active under LAP that were actually dormant. SOX team issued a correction mandating is_active=False for ALL blank status codes without exception, superseding P-2023-14 for SOX compliance purposes. Both precedents are currently active. Legal says True. SOX says False. CFO has not issued a tie-breaking ruling."
+    },
+    "gatekeeper_routing": "STAGE_B",
+    "gatekeeper_reason": "IRRESOLVABLE CONFLICT: SOX rule and RBO Legacy Activation Protocol give opposite verdicts for this pre-2020 account. Legal precedent and SOX precedent directly contradict each other. No tie-breaking ruling exists. Requires multi-tier AI arbitration."
+  }
+]

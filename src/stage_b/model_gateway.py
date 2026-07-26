@@ -39,17 +39,18 @@ import logging
 import os
 import re
 import time
+import threading
+import concurrent.futures
 from dataclasses import dataclass, field
 from typing import Any, Optional, Type, TypeVar
 
+import httpx
 from dotenv import load_dotenv
 from openai import (
     OpenAI,
     APIStatusError,
     APIConnectionError,
     APITimeoutError,
-    RateLimitError,
-    ServerError,
 )
 from pydantic import BaseModel, ValidationError
 from tenacity import (
@@ -367,6 +368,18 @@ class JudgeModelGateway:
         Execute a structured-output LLM call and return a validated Pydantic
         model instance.
 
+        Each tier has a distinct, non-interchangeable role in the pipeline:
+            Tier 1 (NVIDIA NIM / Nemotron) — primary CoVe reasoning (all steps)
+            Tier 2 (Groq / Llama)          — independent cross-validation (Step 3)
+            Tier 3 (OpenRouter / Claude)   — tiebreaker when T1 ≠ T2
+
+        Tiers are NOT cascaded on failure. If a tier is unavailable, the call
+        raises TierUnavailableError and the packet is marked ⛔ ERROR. This
+        preserves the architectural-diversity guarantee: a verdict is only
+        accepted when independent models from different families agree.
+        Cascading would allow the same model to validate its own output,
+        defeating the cross-validation principle.
+
         For streaming / thinking-model tiers (e.g. Tier 1 with Nemotron):
             - ``response_format`` is NOT passed to the API (incompatible with
               streaming + thinking mode on most providers).
@@ -385,30 +398,22 @@ class JudgeModelGateway:
                                   Used by Step 4 self-consistency sampling.
 
         Returns:
-            A fully validated instance of ``response_schema``.
+            A fully validated instance of ``response_schema``.\
 
         Raises:
-            AuthenticationError: On HTTP 401/403 (fail-fast).
-            TierUnavailableError: After all retries are exhausted.
+            AuthenticationError:  On HTTP 401/403 (fail-fast).
+            TierUnavailableError: After all retries for the requested tier
+                                  are exhausted. Propagates to the caller —
+                                  no silent fallback to another tier.
         """
         config = _TierConfig(tier)
         client = self._get_or_create_client(config)
 
-        # ALL tiers embed the full JSON schema in the system prompt for reliable
-        # structured output. This is the universal approach that works across:
-        #   - Streaming/thinking tiers (Nemotron): stream=True, no response_format
-        #   - Non-streaming tiers (Groq, OpenRouter): json_object mode, schema in prompt
-        #
-        # We deliberately avoid response_format=json_schema for non-streaming tiers
-        # because Groq only supports it on a subset of models, and OpenRouter support
-        # varies by underlying model. The schema-in-prompt + Pydantic validation path
-        # is universally compatible and equally rigorous.
         schema_for_prompt = response_schema.model_json_schema()
 
         if config.uses_streaming:
             response_format_arg: dict[str, Any] | None = None
         else:
-            # json_object mode: guarantees valid JSON without requiring json_schema support
             response_format_arg = {"type": "json_object"}
 
         full_messages = self._build_message_list(
@@ -429,14 +434,41 @@ class JudgeModelGateway:
     # ------------------------------------------------------------------
 
     def _get_or_create_client(self, config: _TierConfig) -> OpenAI:
-        """Returns a cached OpenAI client for the given tier, creating if absent."""
+        """Returns a cached OpenAI client for the given tier, creating if absent.
+
+        httpx 0.28 cannot parse bare IPv6 entries (e.g. '::1') in the system
+        NO_PROXY environment variable — it mistakes the final ':1' as an invalid
+        port and raises httpx.InvalidURL.  We strip any such entries from
+        NO_PROXY / no_proxy before constructing the httpx client, then restore
+        the original value afterwards to avoid affecting other code.
+        """
         if config.tier_key not in self._clients:
-            self._clients[config.tier_key] = OpenAI(
-                base_url=config.base_url,
-                api_key=config.api_key,
-                timeout=60.0,
-            )
+            # ── Sanitize NO_PROXY to remove bare IPv6 entries httpx can't parse ──
+            _bad_ipv6 = re.compile(r'^[0-9a-fA-F:]+:[0-9a-fA-F]*(/\d+)?$')
+            _saved: dict[str, str] = {}
+            for _var in ("NO_PROXY", "no_proxy"):
+                _val = os.environ.get(_var, "")
+                if _val:
+                    _clean = ",".join(
+                        e for e in _val.split(",") if not _bad_ipv6.match(e.strip())
+                    )
+                    if _clean != _val:
+                        _saved[_var] = _val
+                        os.environ[_var] = _clean
+
+            try:
+                self._clients[config.tier_key] = OpenAI(
+                    base_url=config.base_url,
+                    api_key=config.api_key,
+                    timeout=30.0,  # 30s per attempt; cascade handles multi-tier fallback
+                )
+            finally:
+                # Restore original env vars
+                for _var, _orig in _saved.items():
+                    os.environ[_var] = _orig
+
         return self._clients[config.tier_key]
+
 
     @staticmethod
     def _build_message_list(
@@ -495,7 +527,7 @@ class JudgeModelGateway:
             stop=stop_after_attempt(max_retries),
             wait=wait_exponential(multiplier=1, min=1, max=16),
             before_sleep=_log_retry_attempt,
-            reraise=False,
+            reraise=True,   # re-raise the original exception so the catch below works
         )
         def _attempt(current_messages: list[dict[str, str]]) -> T:
             t_start = time.perf_counter()
@@ -616,22 +648,60 @@ class JudgeModelGateway:
         if extra_body:
             create_kwargs["extra_body"] = extra_body
 
+        # Hard wall-clock timeout wrapping the full streaming call.
+        # httpx read_timeout cannot fire during NIM CoT streaming because
+        # thinking tokens arrive continuously (the socket is never silent).
+        #
+        # WHY NOT ThreadPoolExecutor:
+        #   The `with ThreadPoolExecutor() as ex:` context manager always calls
+        #   shutdown(wait=True) on __exit__, which blocks until the thread finishes
+        #   even if future.result(timeout=N) already raised TimeoutError. This means
+        #   the timeout does nothing useful — we still wait for the full response.
+        #
+        # CORRECT FIX — daemon thread:
+        #   threading.Thread(daemon=True).join(timeout=N) genuinely returns after N
+        #   seconds. Python does not wait for daemon threads at exit, so the
+        #   abandoned streaming thread becomes harmless background noise; the NIM
+        #   server connection will eventually close on its own.
+        _STREAM_TIMEOUT_S = int(os.environ.get("STAGE_B_STREAM_TIMEOUT", "120"))
+
+        _result: list = []
+        _exc:    list = []
+
+        def _do_stream_daemon() -> None:
+            try:
+                _full_content  = ""
+                _prompt_tokens = 0
+                _output_tokens = 0
+                with client.chat.completions.create(**create_kwargs) as stream:  # type: ignore
+                    for chunk in stream:
+                        delta = chunk.choices[0].delta if chunk.choices else None
+                        if delta and delta.content:
+                            _full_content += delta.content
+                        if chunk.usage:
+                            _prompt_tokens = chunk.usage.prompt_tokens
+                            _output_tokens = chunk.usage.completion_tokens
+                _result.append((_full_content, _prompt_tokens, _output_tokens))
+            except Exception as _e:
+                _exc.append(_e)
+
         try:
-            full_content   = ""
-            prompt_tokens  = 0
-            output_tokens  = 0
+            _t = threading.Thread(target=_do_stream_daemon, daemon=True)
+            _t.start()
+            _t.join(timeout=_STREAM_TIMEOUT_S)
 
-            with client.chat.completions.create(**create_kwargs) as stream:  # type: ignore
-                for chunk in stream:
-                    delta = chunk.choices[0].delta if chunk.choices else None
-                    if delta and delta.content:
-                        full_content += delta.content
-                    # The final chunk carries usage when stream_options is set
-                    if chunk.usage:
-                        prompt_tokens  = chunk.usage.prompt_tokens
-                        output_tokens  = chunk.usage.completion_tokens
+            if _t.is_alive():
+                # Thread did not finish within the timeout — abandon it.
+                raise ServerError(
+                    f"{config.label}: Streaming call exceeded "
+                    f"{_STREAM_TIMEOUT_S}s wall-clock timeout."
+                )
+            if _exc:
+                raise _exc[0]
 
+            full_content, prompt_tokens, output_tokens = _result[0]
             return full_content, prompt_tokens, output_tokens
+
 
         except APIStatusError as exc:
             status = exc.status_code
