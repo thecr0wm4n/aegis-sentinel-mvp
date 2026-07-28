@@ -53,6 +53,7 @@ from gatekeeper import evaluate_sandbox                        # noqa: E402
 from memory.precedent_store import PrecedentMemory, PrecedentRecord  # noqa: E402
 from stage_b.dashboard_log import update_human_agreement, load_reviewed_history  # noqa: E402
 from stage_b.trust_gate import CalibrationRecalculator          # noqa: E402
+from stage_b.graph import _GraphResources, get_checkpointer     # noqa: E402
 
 # ── Data paths ───────────────────────────────────────────────────────────────
 _DATA           = _ROOT / "data"
@@ -137,12 +138,73 @@ st.markdown("""
 # Data loaders (cached)
 # ===========================================================================
 
-@st.cache_data(ttl=30)
+@st.cache_resource
+def _graph_resources():
+    """Build graph + checkpointer once per server process (cached as resource)."""
+    res = _GraphResources()
+    res.__enter__()
+    return res
+
+
+@st.cache_data(ttl=10)
 def load_review_queue() -> list[dict]:
-    if not _REVIEW_QUEUE.exists():
+    """
+    Load all packets currently paused in the LangGraph checkpointer.
+
+    Falls back to full_review_queue.json if the SQLite checkpoint DB does not
+    yet exist (backward compatibility during transition).
+    """
+    try:
+        graph = _graph_resources().graph
+        paused: list[dict] = []
+        seen_pids: set[str] = set()
+        with get_checkpointer() as cp:
+            for checkpoint in cp.list(None):  # None = all namespaces
+                try:
+                    ns_parts  = getattr(checkpoint, "config", {}).get(
+                        "configurable", {}
+                    )
+                    thread_id = ns_parts.get("thread_id", "")
+                    if not thread_id or thread_id in seen_pids:
+                        continue
+                    config = {"configurable": {"thread_id": thread_id}}
+                    snap   = graph.get_state(config)
+                    if snap and snap.next:  # paused before node_save_memory
+                        paused.append(_state_to_record(snap.values))
+                        seen_pids.add(thread_id)
+                except Exception:
+                    continue
+        return paused
+    except Exception:
+        # Fallback: read legacy JSON file
+        if _REVIEW_QUEUE.exists():
+            import json as _json
+            with open(_REVIEW_QUEUE, "r", encoding="utf-8") as f:
+                return _json.load(f)
         return []
-    with open(_REVIEW_QUEUE, "r", encoding="utf-8") as f:
-        return json.load(f)
+
+
+def _state_to_record(state: dict) -> dict:
+    """
+    Convert a raw AegisState dict to the flat verdict-like dict that the
+    Causal Workspace UI expects (same shape as the old full_review_queue.json).
+    """
+    return {
+        "packet_id":           state.get("packet_id", ""),
+        "reflection_outcome":  state.get("final_outcome", "UNKNOWN"),
+        "trusted":             state.get("trusted", False),
+        "lambda_threshold":    state.get("lambda_threshold", 0.75),
+        "calibrated_confidence": state.get("calibrated_confidence") or {
+            "final_calibrated_confidence": 0.0
+        },
+        "hypothesis":          state.get("hypothesis") or {},
+        "verification_qa":     state.get("answered_qa") or [],
+        "consistency_samples": state.get("consistency_samples") or [],
+        "cross_check_results": state.get("cross_check_results") or [],
+        "processing_notes":    state.get("processing_notes") or [],
+        # Pass through the raw packet for the Overview / Sandbox tabs
+        "_evidence_packet":    state.get("evidence_packet") or {},
+    }
 
 
 @st.cache_data(ttl=300)
@@ -222,8 +284,12 @@ def _card(content: str, card_class: str = "card") -> None:
 
 
 def _save_review_queue(records: list[dict]) -> None:
-    with open(_REVIEW_QUEUE, "w", encoding="utf-8") as f:
-        json.dump(records, f, indent=2, default=str)
+    """Legacy helper kept for backward compatibility. No-op when using LangGraph."""
+    # Under LangGraph the checkpointer is the source of truth;
+    # we only write the JSON file if records are non-empty (fallback support).
+    if records:
+        with open(_REVIEW_QUEUE, "w", encoding="utf-8") as f:
+            json.dump(records, f, indent=2, default=str)
     load_review_queue.clear()
 
 
@@ -761,7 +827,18 @@ def _tab_resolution(verdict: dict, packet: dict, all_records: list[dict]) -> Non
                 ),
             )
             memory.save_precedent(record)
-            update_human_agreement(pid, agreed=True)
+            # Resume graph: inject reviewer info and let node_save_memory run
+            try:
+                res    = _graph_resources()
+                config = {"configurable": {"thread_id": pid}}
+                res.graph.update_state(config, {
+                    "reviewer_name":       reviewer,
+                    "human_override_note": "",  # empty = confirmed
+                })
+                res.graph.invoke(None, config)  # resume from interrupt
+            except Exception as _e:
+                # Fallback: call update_human_agreement directly
+                update_human_agreement(pid, agreed=True)
             _maybe_recalibrate_lambda()
             _dismiss_packet(pid, all_records)
             st.success(f"✅ Verdict confirmed and saved to Precedent Memory by {reviewer}.")
@@ -849,7 +926,17 @@ def _commit_override(
         human_correction_note=correction_text,
     )
     memory.save_precedent(record)
-    update_human_agreement(pid, agreed=False)
+    # Resume graph: inject override note so node_save_memory records disagreement
+    try:
+        res    = _graph_resources()
+        config = {"configurable": {"thread_id": pid}}
+        res.graph.update_state(config, {
+            "reviewer_name":       reviewer,
+            "human_override_note": correction_text,
+        })
+        res.graph.invoke(None, config)  # resume from interrupt
+    except Exception:
+        update_human_agreement(pid, agreed=False)
     _maybe_recalibrate_lambda()
     _dismiss_packet(pid, all_records)
     st.success(f"✅ Override saved to Precedent Memory by {reviewer}. Anomaly resolved.")
@@ -890,6 +977,9 @@ def main() -> None:
         return
 
     packet = esc_index.get(selected_pid, {})
+    # If the record carries an embedded evidence packet (LangGraph path), prefer it
+    if not packet and isinstance(verdict, dict):
+        packet = verdict.get("_evidence_packet", {})
 
     # Page header
     outcome  = verdict.get("reflection_outcome", "UNKNOWN")

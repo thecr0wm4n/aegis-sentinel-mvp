@@ -41,10 +41,9 @@ _ROOT     = _SRC_DIR.parent                # aegis-sentinel-mvp/
 if str(_SRC_DIR) not in sys.path:
     sys.path.insert(0, str(_SRC_DIR))
 
-# Stage B imports (in-process for per-packet live updates)
-from stage_b.pipeline     import StageBJudge                     # noqa: E402
-from stage_b.schemas      import EvidencePacket, ReflectionOutcome  # noqa: E402
-from stage_b.dashboard_log import append_verdict_row              # noqa: E402
+# Stage B imports (LangGraph graph replaces direct judge.evaluate() call)
+from stage_b.graph    import _GraphResources, make_initial_state    # noqa: E402
+from stage_b.schemas  import EvidencePacket, ReflectionOutcome      # noqa: E402
 
 # ── Page config ─────────────────────────────────────────────────────────────
 st.set_page_config(
@@ -308,11 +307,14 @@ def _run_stage_b(
     status_ph,
 ) -> None:
     """
-    Run Stage B AI Judge in-process for per-packet live progress.
-    Appends verdicts to full_review_queue.json and accuracy_log.csv.
+    Run Stage B AI Judge in-process via LangGraph for per-packet live progress.
+
+    Each packet runs as a separate graph thread (thread_id = packet_id).
+    Completed packets (CONFIRMED) write to accuracy_log immediately.
+    Interrupted packets (AMBIGUOUS / RESOLUTION_FAILED) appear as
+    AWAITING_REVIEW and are handled by the Causal Workspace review tab.
     """
-    q_path      = _QUEUE_PATHS["escalation"]
-    review_path = _QUEUE_PATHS["review"]
+    q_path = _QUEUE_PATHS["escalation"]
 
     if not q_path.exists() or _count_queue(q_path) == 0:
         st.warning("Escalation queue is empty — run preparation first.")
@@ -320,125 +322,138 @@ def _run_stage_b(
 
     all_raw: list[dict] = json.loads(q_path.read_text(encoding="utf-8"))
 
-    # If all previous results in session state were errors, clear them to restart fresh from packet 1
-    if st.session_state.lab_stage_b_results and all("ERROR" in r.get("Outcome", "") for r in st.session_state.lab_stage_b_results):
+    # If all previous results in session state were errors, clear them to restart fresh
+    if st.session_state.lab_stage_b_results and all(
+        "ERROR" in r.get("Outcome", "") for r in st.session_state.lab_stage_b_results
+    ):
         st.session_state.lab_stage_b_results = []
 
-    # Skip already-displayed packets (from earlier "Run More" or successful runs)
+    # Skip already-displayed packets (from earlier runs in this session)
     done_pids = {r.get("Packet ID") for r in st.session_state.lab_stage_b_results}
-    pending = [raw for raw in all_raw if raw.get("packet_id") not in done_pids][:limit]
+    pending   = [raw for raw in all_raw if raw.get("packet_id") not in done_pids][:limit]
     already_done = len(done_pids)
 
     if not pending:
-        st.info("No new packets to process in this scenario. Re-run preparation to generate a fresh queue.")
+        st.info("No new packets to process. Re-run preparation to generate a fresh queue.")
         return
 
-    _log(f"─── Stage B: processing {len(pending)} packets (already completed {already_done}) ───")
+    _log(f"--- Stage B (LangGraph): processing {len(pending)} packets (already done {already_done}) ---")
 
-    # Load existing review queue (append-only)
-    existing_review: list[dict] = []
-    if review_path.exists():
-        try:
-            existing_review = json.loads(review_path.read_text(encoding="utf-8"))
-        except Exception:
-            pass
+    judge_err_count = 0
+    new_results: list[dict] = list(st.session_state.lab_stage_b_results)
 
-    judge = StageBJudge()
-    new_results: list[dict] = list(st.session_state.lab_stage_b_results)  # carry forward
+    with _GraphResources() as res:
+        graph = res.graph
+        for i, raw in enumerate(pending):
+            pid = raw.get("packet_id", f"PKT-{already_done + i:06d}")
+            status_ph.info(f"⚙️  Processing **{pid}** ({i + 1} / {len(pending)})…")
 
-    for i, raw in enumerate(pending):
-        pid = raw.get("packet_id", f"PKT-{already_done + i:06d}")
-        status_ph.info(f"⚙️  Processing **{pid}** (Pending {i + 1} / {len(pending)})…")
+            t0 = time.perf_counter()
+            try:
+                # Build fresh state for this packet
+                initial_state = make_initial_state(raw)
+                initial_state["elapsed_s"] = 0.0  # will be updated after
+                config = {"configurable": {"thread_id": pid}}
 
-        t0 = time.perf_counter()
-        try:
-            packet = EvidencePacket.model_validate(raw)
-
-            # Smart Cache Check: Reuse saved verdict if already processed in full_review_queue.json
-            existing_v_dict = next((r for r in existing_review if r.get("packet_id") == pid), None)
-            if existing_v_dict and existing_v_dict.get("reflection_outcome") in ("CONFIRMED", "AMBIGUOUS"):
-                try:
-                    verdict = StageBVerdict.model_validate(existing_v_dict)
-                    elapsed = 0.01
-                except Exception:
-                    verdict = judge.evaluate(packet)
-                    elapsed = time.perf_counter() - t0
-            else:
-                verdict = judge.evaluate(packet)
-                elapsed = time.perf_counter() - t0
-
-            # Write to accuracy_log.csv
-            append_verdict_row(verdict, packet, processing_time_s=elapsed)
-
-            # Append/upsert to review queue (skip hard failures — no useful review data)
-            if verdict.reflection_outcome != ReflectionOutcome.RESOLUTION_FAILED:
-                v_dict = verdict.model_dump(mode="json")
-                # Replace existing record for this packet_id if present, else append
-                existing_index = next((idx for idx, r in enumerate(existing_review) if r.get("packet_id") == verdict.packet_id), None)
-                if existing_index is not None:
-                    existing_review[existing_index] = v_dict
+                # Check if this thread already exists in the checkpointer
+                existing = graph.get_state(config)
+                if existing and existing.values and existing.values.get("final_outcome"):
+                    # Already processed — read from checkpoint instead of re-running
+                    state = existing.values
+                    elapsed = state.get("elapsed_s") or 0.0
+                    _log(f"   {pid} -> resumed from checkpoint")
                 else:
-                    existing_review.append(v_dict)
+                    # Fresh run — invoke the graph
+                    result = graph.invoke(initial_state, config)
+                    elapsed = time.perf_counter() - t0
+                    # Update elapsed in checkpointer
+                    graph.update_state(config, {"elapsed_s": elapsed})
+                    state = graph.get_state(config).values
 
-                review_path.write_text(
-                    json.dumps(existing_review, indent=2, ensure_ascii=False),
-                    encoding="utf-8",
-                )
+                # Determine outcome from state
+                final_outcome = state.get("final_outcome")
+                trusted       = state.get("trusted", False)
+                conf          = (
+                    state.get("calibrated_confidence") or {}
+                ).get("final_calibrated_confidence", 0.0)
+                lambda_thr    = state.get("lambda_threshold", 0.0)
+                cc            = state.get("cross_check_results") or []
 
-            conf = verdict.calibrated_confidence.final_calibrated_confidence
-            outcome_emoji = {
-                "CONFIRMED":        "✅",
-                "AMBIGUOUS":        "🟡",
-                "RESOLUTION_FAILED": "❌",
-            }.get(verdict.reflection_outcome.value, "❓")
+                # Check if graph is paused (awaiting human review)
+                snapshot    = graph.get_state(config)
+                is_paused   = bool(snapshot.next)  # non-empty means interrupted
 
-            tiers_list = ["1"] + [str(c.tier) for c in verdict.cross_check_results]
-            tiers_used_str = f"Tier {','.join(sorted(set(tiers_list)))}"
+                if is_paused:
+                    # Packet hit the interrupt — needs human review in Causal Workspace
+                    outcome_emoji = "🕐"
+                    outcome_label = "AWAITING REVIEW"
+                    tiers_list    = ["1"] + [str(c.get("tier")) for c in cc]
+                    tiers_str     = f"Tier {','.join(sorted(set(tiers_list)))}"
+                    new_results.append({
+                        "Packet ID":  pid,
+                        "Outcome":    f"{outcome_emoji} {outcome_label}",
+                        "Confidence": f"{conf:.3f}" if conf else "-",
+                        "Trusted":    "No",
+                        "lambda Applied": f"{lambda_thr:.2f}" if lambda_thr else "-",
+                        "Tiers Used": tiers_str,
+                        "Time (s)":   round(elapsed, 1),
+                    })
+                    _log(f"   {pid} -> AWAITING_REVIEW | conf={conf:.3f} | paused before node_save_memory")
+                else:
+                    # Packet completed normally (CONFIRMED, auto-saved)
+                    outcome_emoji = {
+                        "CONFIRMED":        "✅",
+                        "AMBIGUOUS":        "🟡",
+                        "RESOLUTION_FAILED": "❌",
+                    }.get(final_outcome or "", "❓")
+                    tiers_list = ["1"] + [str(c.get("tier")) for c in cc]
+                    tiers_str  = f"Tier {','.join(sorted(set(tiers_list)))}"
+                    new_results.append({
+                        "Packet ID":  pid,
+                        "Outcome":    f"{outcome_emoji} {final_outcome}",
+                        "Confidence": f"{conf:.3f}",
+                        "Trusted":    "Yes" if trusted else "No",
+                        "lambda Applied": f"{lambda_thr:.2f}",
+                        "Tiers Used": tiers_str,
+                        "Time (s)":   round(elapsed, 1),
+                    })
+                    _log(f"   {pid} -> {final_outcome} | conf={conf:.3f} | trusted={trusted}")
 
-            new_results.append({
-                "Packet ID":   verdict.packet_id,
-                "Outcome":     f"{outcome_emoji} {verdict.reflection_outcome.value}",
-                "Confidence":  f"{conf:.3f}",
-                "Trusted":     "Yes" if verdict.trusted else "No",
-                "λ Applied":   f"{verdict.lambda_threshold:.2f}",
-                "Tiers Used":  tiers_used_str,
-                "Time (s)":    round(elapsed, 1),
-            })
-            _log(f"   {pid} → {verdict.reflection_outcome.value} | conf={conf:.3f} | trusted={verdict.trusted}")
+            except Exception as exc:
+                import traceback as _tb
+                elapsed = time.perf_counter() - t0
+                tb_str  = _tb.format_exc()
+                _log(f"   ERROR on {pid}: {type(exc).__name__}: {exc}")
+                for line in tb_str.splitlines():
+                    _log(f"      {line}")
+                judge_err_count += 1
+                new_results.append({
+                    "Packet ID":  pid,
+                    "Outcome":    "⛔ ERROR",
+                    "Confidence": "-",
+                    "Trusted":    "No",
+                    "lambda Applied": "-",
+                    "Tiers Used": "-",
+                    "Time (s)":   round(elapsed, 1),
+                })
 
-        except Exception as exc:
-            import traceback as _tb
-            elapsed = time.perf_counter() - t0
-            tb_str  = _tb.format_exc()
-            _log(f"   ⚠️ ERROR on {pid}: {type(exc).__name__}: {exc}")
-            for line in tb_str.splitlines():
-                _log(f"      {line}")
-            new_results.append({
-                "Packet ID":  pid,
-                "Outcome":    "⛔ ERROR",
-                "Confidence": "-",
-                "Trusted":    "No",
-                "λ Applied":  "-",
-                "Tiers Used": "-",
-                "Time (s)":   round(elapsed, 1),
-            })
-
-        # Live UI updates
-        pct = (i + 1) / len(pending)
-        progress_ph.progress(pct, text=f"Processing {i + 1} of {len(pending)} pending packets")
-        results_ph.dataframe(pd.DataFrame(new_results), use_container_width=True, hide_index=True)
-        st.session_state.lab_stage_b_results = new_results
+            # Live UI updates
+            pct = (i + 1) / len(pending)
+            progress_ph.progress(pct, text=f"Processing {i + 1} of {len(pending)} packets")
+            results_ph.dataframe(pd.DataFrame(new_results), use_container_width=True, hide_index=True)
+            st.session_state.lab_stage_b_results = new_results
 
     status_ph.empty()
     st.session_state.lab_stage_b_done = True
 
-    confirmed = sum(1 for r in new_results if "CONFIRMED" in r["Outcome"])
-    ambiguous = sum(1 for r in new_results if "AMBIGUOUS" in r["Outcome"])
-    failed    = sum(1 for r in new_results if "RESOLUTION_FAILED" in r["Outcome"])
-    errors    = sum(1 for r in new_results if "ERROR" in r["Outcome"])
-    _log(f"─── Stage B complete ───")
-    _log(f"   CONFIRMED={confirmed} | AMBIGUOUS={ambiguous} | FAILED={failed} | ERRORS={errors}")
-    _log(f"   accuracy_log.csv and full_review_queue.json updated.")
+    confirmed    = sum(1 for r in new_results if "CONFIRMED"       in r["Outcome"])
+    awaiting     = sum(1 for r in new_results if "AWAITING REVIEW" in r["Outcome"])
+    failed       = sum(1 for r in new_results if "RESOLUTION_FAILED" in r["Outcome"])
+    errors       = sum(1 for r in new_results if "ERROR"           in r["Outcome"])
+    _log("--- Stage B (LangGraph) complete ---")
+    _log(f"   CONFIRMED={confirmed} | AWAITING_REVIEW={awaiting} | FAILED={failed} | ERRORS={errors}")
+    _log("   Interrupted packets available for review in Causal Workspace.")
+    _log("   Confirmed packets written to accuracy_log.csv via node_auto_save.")
 
 
 # ── Main layout ──────────────────────────────────────────────────────────────

@@ -10,3 +10,7 @@ python-dotenv
 # Phase 5 — Precedent Memory (RAG vector store)
 faiss-cpu
 sentence-transformers
+
+# Phase 7 -- LangGraph agentic state machine (Stage B)
+langgraph>=1.2
+langgraph-checkpoint-sqlite>=3.1

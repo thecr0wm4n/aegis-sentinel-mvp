@@ -56,3 +56,6 @@ Thumbs.db
 
 # ── Scratch files ─────────────────────────────────────────────────────────────
 src/ui/smoke_test_dashboard.py
+
+# LangGraph SQLite checkpointer
+data/aegis_checkpoints.db
