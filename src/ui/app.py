@@ -53,7 +53,7 @@ from gatekeeper import evaluate_sandbox                        # noqa: E402
 from memory.precedent_store import PrecedentMemory, PrecedentRecord  # noqa: E402
 from stage_b.dashboard_log import update_human_agreement, load_reviewed_history  # noqa: E402
 from stage_b.trust_gate import CalibrationRecalculator          # noqa: E402
-from stage_b.graph import _GraphResources, get_checkpointer     # noqa: E402
+from stage_b.graph import _GraphResources                       # noqa: E402
 
 # ── Data paths ───────────────────────────────────────────────────────────────
 _DATA           = _ROOT / "data"
@@ -138,49 +138,47 @@ st.markdown("""
 # Data loaders (cached)
 # ===========================================================================
 
-@st.cache_resource
-def _graph_resources():
-    """Build graph + checkpointer once per server process (cached as resource)."""
-    res = _GraphResources()
-    res.__enter__()
-    return res
-
-
 @st.cache_data(ttl=10)
 def load_review_queue() -> list[dict]:
     """
     Load all packets currently paused in the LangGraph checkpointer.
 
-    Falls back to full_review_queue.json if the SQLite checkpoint DB does not
-    yet exist (backward compatibility during transition).
+    Iterates the escalation queue (known packet IDs) and checks each one's
+    graph state via graph.get_state(). This avoids the cp.list() API which
+    requires a specific config format and is unreliable across LangGraph versions.
+
+    Falls back to full_review_queue.json if the SQLite DB does not yet exist.
     """
     try:
-        graph = _graph_resources().graph
+        if not _ESCALATION_Q.exists():
+            # No escalation queue yet — try legacy JSON fallback
+            raise FileNotFoundError("No escalation queue")
+
+        all_packets: list[dict] = json.loads(
+            _ESCALATION_Q.read_text(encoding="utf-8")
+        )
         paused: list[dict] = []
-        seen_pids: set[str] = set()
-        with get_checkpointer() as cp:
-            for checkpoint in cp.list(None):  # None = all namespaces
+
+        with _GraphResources() as res:
+            for raw in all_packets:
+                pid = raw.get("packet_id")
+                if not pid:
+                    continue
                 try:
-                    ns_parts  = getattr(checkpoint, "config", {}).get(
-                        "configurable", {}
-                    )
-                    thread_id = ns_parts.get("thread_id", "")
-                    if not thread_id or thread_id in seen_pids:
-                        continue
-                    config = {"configurable": {"thread_id": thread_id}}
-                    snap   = graph.get_state(config)
-                    if snap and snap.next:  # paused before node_save_memory
+                    config = {"configurable": {"thread_id": pid}}
+                    snap   = res.graph.get_state(config)
+                    if snap and snap.next:  # non-empty next = paused before node_save_memory
                         paused.append(_state_to_record(snap.values))
-                        seen_pids.add(thread_id)
                 except Exception:
                     continue
+
         return paused
+
     except Exception:
-        # Fallback: read legacy JSON file
+        # Fallback: read legacy full_review_queue.json
         if _REVIEW_QUEUE.exists():
-            import json as _json
             with open(_REVIEW_QUEUE, "r", encoding="utf-8") as f:
-                return _json.load(f)
+                return json.load(f)
         return []
 
 
@@ -829,15 +827,15 @@ def _tab_resolution(verdict: dict, packet: dict, all_records: list[dict]) -> Non
             memory.save_precedent(record)
             # Resume graph: inject reviewer info and let node_save_memory run
             try:
-                res    = _graph_resources()
                 config = {"configurable": {"thread_id": pid}}
-                res.graph.update_state(config, {
-                    "reviewer_name":       reviewer,
-                    "human_override_note": "",  # empty = confirmed
-                })
-                res.graph.invoke(None, config)  # resume from interrupt
+                with _GraphResources() as res:
+                    res.graph.update_state(config, {
+                        "reviewer_name":       reviewer,
+                        "human_override_note": "",  # empty string = confirmed
+                    })
+                    res.graph.invoke(None, config)  # resume from interrupt
+                load_review_queue.clear()           # force sidebar refresh
             except Exception as _e:
-                # Fallback: call update_human_agreement directly
                 update_human_agreement(pid, agreed=True)
             _maybe_recalibrate_lambda()
             _dismiss_packet(pid, all_records)
@@ -928,13 +926,14 @@ def _commit_override(
     memory.save_precedent(record)
     # Resume graph: inject override note so node_save_memory records disagreement
     try:
-        res    = _graph_resources()
         config = {"configurable": {"thread_id": pid}}
-        res.graph.update_state(config, {
-            "reviewer_name":       reviewer,
-            "human_override_note": correction_text,
-        })
-        res.graph.invoke(None, config)  # resume from interrupt
+        with _GraphResources() as res:
+            res.graph.update_state(config, {
+                "reviewer_name":       reviewer,
+                "human_override_note": correction_text,
+            })
+            res.graph.invoke(None, config)  # resume from interrupt
+        load_review_queue.clear()           # force sidebar refresh
     except Exception:
         update_human_agreement(pid, agreed=False)
     _maybe_recalibrate_lambda()
