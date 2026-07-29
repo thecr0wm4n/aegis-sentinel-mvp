@@ -141,45 +141,64 @@ st.markdown("""
 @st.cache_data(ttl=10)
 def load_review_queue() -> list[dict]:
     """
-    Load all packets currently paused in the LangGraph checkpointer.
+    Load packets currently awaiting human review in the LangGraph checkpointer.
 
-    Iterates the escalation queue (known packet IDs) and checks each one's
-    graph state via graph.get_state(). This avoids the cp.list() API which
-    requires a specific config format and is unreliable across LangGraph versions.
+    Strategy:
+    1. Query the SQLite checkpoints DB directly for all distinct thread_ids
+       (fast — only scans the 10-100 processed packets, not the full 1726-item
+       escalation queue).
+    2. For each thread, call graph.get_state().  A packet is "awaiting review"
+       only when snap.next == ('node_save_memory',) — meaning the HITL interrupt
+       fired correctly and the graph is paused exactly at the save step.
+    3. Packets paused at other nodes (e.g. node_tier3) hit an error mid-run;
+       they need the Pipeline Lab "Retry Errors" button, not this workspace.
 
-    Falls back to full_review_queue.json if the SQLite DB does not yet exist.
+    Falls back to full_review_queue.json for backward compatibility.
     """
+    from stage_b.graph import _DB_PATH  # noqa: E402 (local import avoids circular)
+    import sqlite3
+
+    if not _DB_PATH.exists():
+        # DB not yet created — fall back to legacy JSON
+        if _REVIEW_QUEUE.exists():
+            with open(_REVIEW_QUEUE, "r", encoding="utf-8") as f:
+                return json.load(f)
+        return []
+
+    # ── Step 1: fast thread_id lookup from SQLite ────────────────────────────
     try:
-        if not _ESCALATION_Q.exists():
-            # No escalation queue yet — try legacy JSON fallback
-            raise FileNotFoundError("No escalation queue")
+        conn = sqlite3.connect(str(_DB_PATH), check_same_thread=False)
+        cur  = conn.cursor()
+        cur.execute("SELECT DISTINCT thread_id FROM checkpoints")
+        thread_ids = [r[0] for r in cur.fetchall() if r[0]]
+        conn.close()
+    except Exception:
+        thread_ids = []
 
-        all_packets: list[dict] = json.loads(
-            _ESCALATION_Q.read_text(encoding="utf-8")
-        )
-        paused: list[dict] = []
+    if not thread_ids:
+        return []
 
+    # ── Step 2: check each thread for HITL pause at node_save_memory ─────────
+    paused: list[dict] = []
+    try:
         with _GraphResources() as res:
-            for raw in all_packets:
-                pid = raw.get("packet_id")
-                if not pid:
-                    continue
+            for tid in thread_ids:
                 try:
-                    config = {"configurable": {"thread_id": pid}}
+                    config = {"configurable": {"thread_id": tid}}
                     snap   = res.graph.get_state(config)
-                    if snap and snap.next:  # non-empty next = paused before node_save_memory
+                    # Only include if the graph is paused exactly at the HITL
+                    # interrupt point (node_save_memory), not mid-processing.
+                    if snap and snap.next == ("node_save_memory",):
                         paused.append(_state_to_record(snap.values))
                 except Exception:
                     continue
-
-        return paused
-
     except Exception:
         # Fallback: read legacy full_review_queue.json
         if _REVIEW_QUEUE.exists():
             with open(_REVIEW_QUEUE, "r", encoding="utf-8") as f:
                 return json.load(f)
-        return []
+
+    return paused
 
 
 def _state_to_record(state: dict) -> dict:
