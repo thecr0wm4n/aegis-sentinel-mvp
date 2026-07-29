@@ -419,9 +419,10 @@ def _run_stage_b(
 
     all_raw: list[dict] = json.loads(q_path.read_text(encoding="utf-8"))
 
-    # If all previous results in session state were errors, clear them to restart fresh
+    # If ALL previous results were errors or interruptions, clear them to restart fresh
     if st.session_state.lab_stage_b_results and all(
-        "ERROR" in r.get("Outcome", "") for r in st.session_state.lab_stage_b_results
+        ("ERROR" in r.get("Outcome", "") or "INTERRUPTED" in r.get("Outcome", ""))
+        for r in st.session_state.lab_stage_b_results
     ):
         st.session_state.lab_stage_b_results = []
 
@@ -855,16 +856,20 @@ def main() -> None:
                     progress_ph.empty()
                     st.rerun()
             with col_retry:
-                has_errors = any("ERROR" in r.get("Outcome", "") for r in st.session_state.lab_stage_b_results)
+                def _needs_retry(r: dict) -> bool:
+                    o = r.get("Outcome", "")
+                    return "ERROR" in o or "INTERRUPTED" in o
+
+                has_errors = any(_needs_retry(r) for r in st.session_state.lab_stage_b_results)
                 if st.button(
                     "🔄 Retry Errors Only",
                     use_container_width=True,
                     disabled=not has_errors,
-                    help="Filter out error rows and re-run Stage B only for failed packets.",
+                    help="Re-run Stage B for packets that errored or were interrupted mid-processing.",
                 ):
-                    error_count = sum(1 for r in st.session_state.lab_stage_b_results if "ERROR" in r.get("Outcome", ""))
+                    error_count = sum(1 for r in st.session_state.lab_stage_b_results if _needs_retry(r))
                     st.session_state.lab_stage_b_results = [
-                        r for r in st.session_state.lab_stage_b_results if "ERROR" not in r.get("Outcome", "")
+                        r for r in st.session_state.lab_stage_b_results if not _needs_retry(r)
                     ]
                     st.session_state.lab_stage_b_done = False
                     progress_ph = st.progress(0, text="Retrying failed packets…")
