@@ -1047,12 +1047,12 @@ def main() -> None:
 if __name__ == "__main__":
     pg = st.navigation([
         st.Page(
-            "src/ui/pages/0_Pipeline_Lab.py",
+            "pages/0_Pipeline_Lab.py",
             title="Pipeline Lab",
             icon="🧪",
             default=True,
         ),
         st.Page(main, title="Causal Workspace", icon="🛡️"),
-        st.Page("src/ui/pages/1_📊_Dashboard.py", title="Dashboard", icon="📊"),
+        st.Page("pages/1_📊_Dashboard.py", title="Dashboard", icon="📊"),
     ])
     pg.run()
