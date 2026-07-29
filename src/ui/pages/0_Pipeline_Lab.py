@@ -134,6 +134,15 @@ def _init_state() -> None:
         if k not in st.session_state:
             st.session_state[k] = v
 
+    # On fresh page load (empty results), rebuild the table from the
+    # LangGraph SQLite checkpointer so results survive page reloads.
+    if not st.session_state.lab_stage_b_results:
+        restored = _restore_results_from_checkpointer()
+        if restored:
+            st.session_state.lab_stage_b_results = restored
+            st.session_state.lab_stage_b_done    = True   # enables "Run More" button
+            st.session_state.lab_prepared        = True   # marks prep as done
+
 
 # ── Helpers ──────────────────────────────────────────────────────────────────
 def _ts() -> str:
@@ -150,6 +159,94 @@ def _count_queue(path: Path) -> int:
         return len(data) if isinstance(data, list) else 0
     except Exception:
         return 0
+
+
+def _restore_results_from_checkpointer() -> list[dict]:
+    """
+    Rebuild the Pipeline Lab results table from the LangGraph SQLite checkpointer.
+
+    Called once on page load when session state is empty.  Reads every thread
+    that was ever processed and converts its final state into the same row
+    format used by _run_stage_b().
+
+    Returns the list of row dicts (may be empty if nothing has been processed yet).
+    """
+    from stage_b.graph import _GraphResources, _DB_PATH  # local import avoids circular
+    import sqlite3 as _sqlite3
+
+    if not _DB_PATH.exists():
+        return []
+
+    # Fast: grab only thread_ids from SQLite rather than scanning the queue
+    try:
+        _conn = _sqlite3.connect(str(_DB_PATH), check_same_thread=False)
+        _cur  = _conn.cursor()
+        _cur.execute("SELECT DISTINCT thread_id FROM checkpoints ORDER BY thread_id")
+        thread_ids = [r[0] for r in _cur.fetchall() if r[0]]
+        _conn.close()
+    except Exception:
+        return []
+
+    if not thread_ids:
+        return []
+
+    rows: list[dict] = []
+    try:
+        with _GraphResources() as res:
+            for tid in thread_ids:
+                try:
+                    config = {"configurable": {"thread_id": tid}}
+                    snap   = res.graph.get_state(config)
+                    if not snap or not snap.values:
+                        continue
+                    state = snap.values
+
+                    final_outcome = state.get("final_outcome")
+                    if not final_outcome:
+                        continue  # never reached trust gate -- skip incomplete
+
+                    conf       = (state.get("calibrated_confidence") or {}).get(
+                        "final_calibrated_confidence", 0.0
+                    )
+                    trusted    = state.get("trusted", False)
+                    lambda_thr = state.get("lambda_threshold", 0.0)
+                    cc         = state.get("cross_check_results") or []
+                    elapsed    = state.get("elapsed_s") or 0.0
+                    tiers_list = ["1"] + [str(c.get("tier", "?")) for c in cc]
+                    tiers_str  = f"Tier {','.join(sorted(set(tiers_list)))}"
+
+                    # Determine display outcome
+                    if snap.next == ("node_save_memory",):
+                        # HITL interrupt fired -- genuinely awaiting human review
+                        outcome_emoji = "\U0001f550"   # 🕐
+                        outcome_label = f"{outcome_emoji} AWAITING REVIEW"
+                    elif snap.next:  # paused at any other node = mid-processing error
+                        outcome_emoji = "\u26d4"       # ⛔
+                        outcome_label = f"{outcome_emoji} INTERRUPTED"
+                    else:
+                        # Graph completed normally
+                        outcome_emoji = {
+                            "CONFIRMED":         "\u2705",   # ✅
+                            "AMBIGUOUS":         "\U0001f7e1",  # 🟡
+                            "RESOLUTION_FAILED": "\u274c",   # ❌
+                        }.get(final_outcome, "\u2753")       # ❓
+                        outcome_label = f"{outcome_emoji} {final_outcome}"
+
+                    rows.append({
+                        "Packet ID":      tid,
+                        "Outcome":        outcome_label,
+                        "Confidence":     f"{conf:.3f}" if conf else "-",
+                        "Trusted":        "Yes" if trusted else "No",
+                        "lambda Applied": f"{lambda_thr:.2f}" if lambda_thr else "-",
+                        "Tiers Used":     tiers_str,
+                        "Time (s)":       round(elapsed, 1),
+                    })
+                except Exception:
+                    continue
+    except Exception:
+        return []
+
+    return rows
 
 
 def _inject_test_packets() -> int:
