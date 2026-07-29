@@ -453,18 +453,46 @@ def _run_stage_b(
                 initial_state["elapsed_s"] = 0.0  # will be updated after
                 config = {"configurable": {"thread_id": pid}}
 
-                # Check if this thread already exists in the checkpointer
-                existing = graph.get_state(config)
-                if existing and existing.values and existing.values.get("final_outcome"):
-                    # Already processed — read from checkpoint instead of re-running
-                    state = existing.values
+                # ── Checkpoint state detection (3-way) ───────────────────────────────
+                # existing.next tells us exactly where the graph is paused:
+                #   ()                      → fully complete (auto-saved CONFIRMED)
+                #   ('node_save_memory',)   → HITL interrupt fired, awaiting review
+                #   anything else           → crashed/interrupted mid-run, must resume
+                existing      = graph.get_state(config)
+                existing_next = tuple(existing.next) if (existing and existing.next) else ()
+
+                is_complete  = (existing and existing.values
+                                and existing.values.get("final_outcome")
+                                and not existing_next)
+                is_at_hitl   = (existing_next == ("node_save_memory",))
+                is_mid_run   = (existing and existing.values and existing_next
+                                and not is_at_hitl)
+
+                if is_complete:
+                    # Already fully processed — read from checkpoint (0 extra AI calls)
+                    state   = existing.values
                     elapsed = state.get("elapsed_s") or 0.0
-                    _log(f"   {pid} -> resumed from checkpoint")
-                else:
-                    # Fresh run — invoke the graph
-                    result = graph.invoke(initial_state, config)
+                    _log(f"   {pid} -> loaded from checkpoint (complete)")
+
+                elif is_at_hitl:
+                    # Already waiting at the HITL interrupt — read from checkpoint
+                    state   = existing.values
+                    elapsed = state.get("elapsed_s") or 0.0
+                    _log(f"   {pid} -> already at HITL interrupt (awaiting review)")
+
+                elif is_mid_run:
+                    # Paused mid-run (e.g. node_tier3 after a previous crash) — resume
+                    _log(f"   {pid} -> resuming from checkpoint (next={existing_next})")
+                    graph.invoke(None, config)   # resume; None = continue from saved state
                     elapsed = time.perf_counter() - t0
-                    # Update elapsed in checkpointer
+                    graph.update_state(config, {"elapsed_s": elapsed})
+                    state = graph.get_state(config).values
+
+                else:
+                    # No checkpoint yet — fresh run
+                    _log(f"   {pid} -> fresh run")
+                    graph.invoke(initial_state, config)
+                    elapsed = time.perf_counter() - t0
                     graph.update_state(config, {"elapsed_s": elapsed})
                     state = graph.get_state(config).values
 
