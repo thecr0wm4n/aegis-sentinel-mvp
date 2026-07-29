@@ -572,12 +572,18 @@ def _run_stage_b(
     status_ph.empty()
     st.session_state.lab_stage_b_done = True
 
-    confirmed    = sum(1 for r in new_results if "CONFIRMED"       in r["Outcome"])
-    awaiting     = sum(1 for r in new_results if "AWAITING REVIEW" in r["Outcome"])
-    failed       = sum(1 for r in new_results if "RESOLUTION_FAILED" in r["Outcome"])
-    errors       = sum(1 for r in new_results if "ERROR"           in r["Outcome"])
+    confirmed = sum(1 for r in new_results if "CONFIRMED" in r["Outcome"])
+    awaiting  = sum(1 for r in new_results if "AWAITING REVIEW" in r["Outcome"])
+    errors    = sum(
+        1
+        for r in new_results
+        if "ERROR" in r["Outcome"] or "INTERRUPTED" in r["Outcome"]
+    )
     _log("--- Stage B (LangGraph) complete ---")
-    _log(f"   CONFIRMED={confirmed} | AWAITING_REVIEW={awaiting} | FAILED={failed} | ERRORS={errors}")
+    _log(
+        f"   CONFIRMED={confirmed} | AWAITING_REVIEW={awaiting} |"
+        f" ERROR/INTERRUPTED={errors}"
+    )
     _log("   Interrupted packets available for review in Causal Workspace.")
     _log("   Confirmed packets written to accuracy_log.csv via node_auto_save.")
 
@@ -943,14 +949,17 @@ def main() -> None:
         if st.session_state.lab_stage_b_results:
             results = st.session_state.lab_stage_b_results
             r_confirmed = sum(1 for r in results if "CONFIRMED" in r.get("Outcome", ""))
-            r_ambiguous = sum(1 for r in results if "AMBIGUOUS" in r.get("Outcome", ""))
-            r_failed    = sum(1 for r in results if "RESOLUTION_FAILED" in r.get("Outcome", ""))
+            r_awaiting  = sum(1 for r in results if "AWAITING REVIEW" in r.get("Outcome", ""))
+            r_errors    = sum(
+                1 for r in results
+                if "ERROR" in r.get("Outcome", "") or "INTERRUPTED" in r.get("Outcome", "")
+            )
 
             st.markdown("##### Results This Session")
             ra, rb, rc_ = st.columns(3)
-            ra.metric("CONFIRMED",         r_confirmed)
-            rb.metric("AMBIGUOUS",         r_ambiguous)
-            rc_.metric("RESOLUTION_FAILED", r_failed)
+            ra.metric("CONFIRMED",           r_confirmed)
+            rb.metric("AWAITING REVIEW",     r_awaiting)
+            rc_.metric("ERROR / INTERRUPTED", r_errors)
 
             st.dataframe(
                 pd.DataFrame(results),
