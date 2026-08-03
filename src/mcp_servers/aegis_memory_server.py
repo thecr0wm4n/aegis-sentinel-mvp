@@ -52,21 +52,31 @@ logging.basicConfig(
 logger = logging.getLogger("aegis.mcp.memory")
 
 # ---------------------------------------------------------------------------
-# FastMCP + Precedent Memory imports
+# FastMCP import (lightweight — no stdout pollution)
 # ---------------------------------------------------------------------------
 from fastmcp import FastMCP                                  # noqa: E402
-from memory.precedent_store import PrecedentMemory, PrecedentRecord  # noqa: E402
+
+# NOTE: PrecedentMemory (sentence_transformers + faiss) is imported lazily
+# inside _get_memory() to avoid polluting stdout during the MCP handshake.
 
 # ---------------------------------------------------------------------------
 # Lazy singleton — PrecedentMemory loads FAISS + sentence-transformers, so we
 # initialise once on first tool call rather than at import time.
 # ---------------------------------------------------------------------------
-_memory: PrecedentMemory | None = None
+_memory = None   # type: ignore[assignment]  # PrecedentMemory, lazily initialised
 
 
-def _get_memory() -> PrecedentMemory:
+def _get_memory():
+    """Lazily initialise PrecedentMemory on first call.
+
+    Importing sentence_transformers and faiss is deferred here (not at module
+    top-level) so that those libraries cannot print anything to stdout during
+    the MCP stdio handshake, which would corrupt the JSON-RPC stream.
+    """
     global _memory
     if _memory is None:
+        logger.info("[MemoryServer] Importing PrecedentMemory (deferred)…")
+        from memory.precedent_store import PrecedentMemory  # noqa: PLC0415
         logger.info("[MemoryServer] Initialising PrecedentMemory singleton…")
         _memory = PrecedentMemory()
         logger.info("[MemoryServer] PrecedentMemory ready.")
@@ -228,6 +238,7 @@ def save_precedent(
           - total_records (int): Total number of records now in the memory store.
     """
     mem = _get_memory()
+    from memory.precedent_store import PrecedentRecord  # noqa: PLC0415
     record = PrecedentRecord(
         packet_id=packet_id,
         reviewer_name=reviewer_name,
