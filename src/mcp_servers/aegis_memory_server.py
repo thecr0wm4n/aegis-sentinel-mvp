@@ -52,35 +52,72 @@ logging.basicConfig(
 logger = logging.getLogger("aegis.mcp.memory")
 
 # ---------------------------------------------------------------------------
-# FastMCP import (lightweight — no stdout pollution)
 # ---------------------------------------------------------------------------
+# FastMCP import (lightweight -- no stdout pollution)
+# ---------------------------------------------------------------------------
+import threading
+from contextlib import asynccontextmanager
 from fastmcp import FastMCP                                  # noqa: E402
 
 # NOTE: PrecedentMemory (sentence_transformers + faiss) is imported lazily
 # inside _get_memory() to avoid polluting stdout during the MCP handshake.
 
 # ---------------------------------------------------------------------------
-# Lazy singleton — PrecedentMemory loads FAISS + sentence-transformers, so we
-# initialise once on first tool call rather than at import time.
+# Pre-warm pattern
 # ---------------------------------------------------------------------------
-_memory = None   # type: ignore[assignment]  # PrecedentMemory, lazily initialised
+_memory = None          # PrecedentMemory singleton
+_prewarm_done = threading.Event()   # set when singleton is ready
 
 
 def _get_memory():
-    """Lazily initialise PrecedentMemory on first call.
+    """Initialise (or return) the PrecedentMemory singleton.
 
-    Importing sentence_transformers and faiss is deferred here (not at module
-    top-level) so that those libraries cannot print anything to stdout during
-    the MCP stdio handshake, which would corrupt the JSON-RPC stream.
+    Importing sentence_transformers and faiss is deferred here so those
+    libraries cannot print to stdout during the MCP handshake.
     """
     global _memory
     if _memory is None:
-        logger.info("[MemoryServer] Importing PrecedentMemory (deferred)…")
+        logger.info("[MemoryServer] Importing PrecedentMemory (deferred)...")
         from memory.precedent_store import PrecedentMemory  # noqa: PLC0415
-        logger.info("[MemoryServer] Initialising PrecedentMemory singleton…")
+        logger.info("[MemoryServer] Initialising PrecedentMemory singleton...")
         _memory = PrecedentMemory()
         logger.info("[MemoryServer] PrecedentMemory ready.")
     return _memory
+
+
+def _wait_for_memory():
+    """Block until the pre-warm thread has finished (or init if not pre-warmed).
+
+    Waits up to 120 seconds for the background thread that loads FAISS +
+    sentence-transformers. After the first call this returns instantly because
+    _prewarm_done stays set for the lifetime of the process.
+    """
+    if not _prewarm_done.wait(timeout=120):
+        logger.warning(
+            "[MemoryServer] Pre-warm timed out after 120 s -- trying anyway."
+        )
+    return _get_memory()
+
+
+def _prewarm_worker():
+    """Background thread: load PrecedentMemory right after the MCP handshake."""
+    try:
+        _get_memory()
+        logger.info("[MemoryServer] Pre-warm complete -- memory ready for tool calls.")
+    except Exception as exc:
+        logger.error("[MemoryServer] Pre-warm failed: %s", exc)
+    finally:
+        _prewarm_done.set()   # always unblock waiting tools
+
+
+@asynccontextmanager
+async def lifespan(server: FastMCP):          # noqa: ARG001
+    """FastMCP lifespan: kick off background pre-warm after handshake."""
+    logger.info("[MemoryServer] Lifespan start -- launching pre-warm thread...")
+    t = threading.Thread(target=_prewarm_worker, daemon=True, name="aegis-prewarm")
+    t.start()
+    yield
+    logger.info("[MemoryServer] Lifespan end.")
 
 
 # ---------------------------------------------------------------------------
@@ -88,8 +125,9 @@ def _get_memory():
 # ---------------------------------------------------------------------------
 mcp = FastMCP(
     "aegis-memory",
+    lifespan=lifespan,
     instructions=(
-        "This server provides access to the AEGIS Sentinel Precedent Memory — "
+        "This server provides access to the AEGIS Sentinel Precedent Memory -- "
         "a FAISS vector store of human-reviewed ETL anomaly corrections. "
         "Use retrieve_precedents to find semantically similar past cases, "
         "check_conflict to detect business-logic contradictions before committing "
@@ -131,8 +169,8 @@ def retrieve_precedents(
         Returns an empty list if the memory store is empty.
     """
     top_k = min(max(1, top_k), 10)   # clamp to [1, 10]
-    mem = _get_memory()
-    results: list[PrecedentRecord] = mem.retrieve_top_k(query, k=top_k)
+    mem = _wait_for_memory()
+    results = mem.retrieve_top_k(query, k=top_k)
 
     return [
         {
@@ -187,7 +225,7 @@ def check_conflict(
                                     citing the conflicting reviewer and rule.
                                     If False: "No conflict detected".
     """
-    mem = _get_memory()
+    mem = _wait_for_memory()
     result = mem.check_for_conflict(
         proposed_correction=proposed_correction,
         execution_logic=execution_logic,
@@ -237,7 +275,7 @@ def save_precedent(
           - reviewer_name (str): Echo of the input reviewer_name.
           - total_records (int): Total number of records now in the memory store.
     """
-    mem = _get_memory()
+    mem = _wait_for_memory()
     from memory.precedent_store import PrecedentRecord  # noqa: PLC0415
     record = PrecedentRecord(
         packet_id=packet_id,
