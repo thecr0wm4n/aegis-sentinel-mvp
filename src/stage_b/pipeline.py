@@ -1,23 +1,29 @@
 """
 pipeline.py
 ===========
-AEGIS Sentinel — Stage B: CoVe Reasoning Pipeline (Steps 1–6)
+AEGIS Sentinel -- Stage B: CoVe Reasoning Pipeline (Steps 1-6)
 
 Implements the ``StageBJudge`` class, which takes a single ``EvidencePacket``
 from the Stage A escalation queue and orchestrates six strictly-decoupled
 operations to produce a ``StageBVerdict``.
 
 Chain-of-Verification (CoVe) pipeline:
-    Step 1 — Hypothesis Draft        (Tier 1)
-    Step 2 — Verification Questions  (Tier 1, packet-only context)
-    Step 3 — Blind Verification      (Tier 1, NO hypothesis access)
-    Step 4 — Self-Consistency Sample (Tier 1 × 3, temperature=0.3)
-    Step 5 — Critique-Calibration    (Tier 1, full context)
-    Step 6 — Trust-or-Escalate Gate  (TrustGate + optional Tier 2/3 crosscheck)
+    Step 1  -- Hypothesis Draft            (Tier 1)
+    Step 2  -- Verification Questions      (Tier 1, packet-only context)
+    Step 3  -- Blind Verification          (Tier 1, NO hypothesis access)
+    Step 4a -- Self-Consistency Sample     (Tier 1 x 3, temperature=0.3)  [legacy]
+    Step 4b -- Prosecutor/Defender/Judge   (Tier 1 x 3, parallel P+D)     [PDJ mode]
+    Step 5  -- Critique-Calibration        (Tier 1, full context)
+    Step 6  -- Trust-or-Escalate Gate      (TrustGate + optional Tier 2/3 crosscheck)
+
+Mode is selected by the STAGE_B_STEP4_MODE env-var:
+    "self_consistency" (default) -- legacy behaviour, no change
+    "pdj"                        -- Prosecutor/Defender/Judge debate
 """
 
 from __future__ import annotations
 
+import concurrent.futures
 import json
 import logging
 import os
@@ -30,8 +36,11 @@ from stage_b.model_gateway import JudgeModelGateway
 from stage_b.schemas import (
     CalibratedConfidence,
     CrossCheckResult,
+    DebateRole,
+    DebateStatement,
     EvidencePacket,
     HypothesisDraft,
+    PDJDebateRecord,
     ReflectionOutcome,
     SelfConsistencySample,
     StageBVerdict,
@@ -173,6 +182,8 @@ class StageBJudge:
 
     SELF_CONSISTENCY_RUNS:   int   = 3
     SELF_CONSISTENCY_TEMP:   float = 0.3
+    PDJ_ADVOCATE_TEMP:       float = 0.4   # Prosecutor & Defender — some variability wanted
+    PDJ_JUDGE_TEMP:          float = 0.0   # Judge — deterministic
 
     # Tier names used in crosscheck calls
     _CROSSCHECK_TIER:  str = "crosscheck"   # Tier 2 — Groq
@@ -532,6 +543,214 @@ class StageBJudge:
         processing_notes.append(note)
         logger.info("[Pipeline] %s | %s", packet.packet_id, note)
         return samples, agreement_rate
+
+    # ------------------------------------------------------------------
+    # Step 4b -- Prosecutor / Defender / Judge (PDJ mode)
+    # ------------------------------------------------------------------
+
+    def _step4_pdj(
+        self,
+        packet:           EvidencePacket,
+        hypothesis:       HypothesisDraft,
+        answered_qa:      list[VerificationQA],
+        processing_notes: list[str],
+    ) -> tuple[list[SelfConsistencySample], float, PDJDebateRecord]:
+        """
+        Structured adversarial debate replacing the self-consistency sampling.
+
+        Three LLM calls are made:
+          Prosecutor (Tier 1, temp=0.4) -- argues the hypothesis IS correct.
+          Defender   (Tier 1, temp=0.4) -- argues the hypothesis is WRONG/overstated.
+          Judge      (Tier 1, temp=0.0) -- reads both arguments and delivers final verdict.
+
+        Prosecutor and Defender run in parallel (ThreadPoolExecutor) to reduce
+        wall-clock latency.  The Judge waits for both before proceeding.
+
+        Returns:
+            samples        -- 3 SelfConsistencySample objects (P, D, J) for backwards
+                              compatibility with StageBVerdict.consistency_samples.
+            agreement_rate -- Judge's confidence score (replaces majority-vote rate).
+            debate         -- Full PDJDebateRecord transcript.
+
+        Context provided to Prosecutor/Defender: evidence packet + hypothesis + Q&A.
+        Context provided to Judge: everything above + both advocate arguments.
+        """
+        logger.info("[Pipeline] Step 4b -- PDJ Debate (%s)", packet.packet_id)
+
+        packet_text    = _serialise_packet(packet, include_enrichment=True)
+        hypothesis_text = (
+            f"Proposed cause       : {hypothesis.proposed_cause}\n"
+            f"Cited nodes          : {hypothesis.cited_node_ids}\n"
+            f"Cited precedents     : {hypothesis.cited_precedent_ids}\n"
+            f"Initial confidence   : {hypothesis.initial_confidence:.3f}\n"
+            f"Supporting evidence  : {hypothesis.supporting_evidence}\n"
+            f"Assumed business rule: {hypothesis.assumed_business_rule}"
+        )
+        qa_text = "\n".join(
+            f"  {q.question_id} [{q.domain}]\n"
+            f"    Q: {q.question}\n"
+            f"    A: {q.answer}  (source: {q.answer_source})"
+            for q in answered_qa
+        )
+        base_context = (
+            f"=== EVIDENCE PACKET ===\n{packet_text}\n"
+            f"=== HYPOTHESIS UNDER REVIEW ===\n{hypothesis_text}\n\n"
+            f"=== VERIFICATION Q&A ===\n{qa_text}\n\n"
+        )
+
+        # --- Advocate prompt builder ----------------------------------------
+        def _advocate_messages(role: DebateRole) -> list[dict]:
+            if role == DebateRole.PROSECUTOR:
+                instruction = (
+                    "You are the PROSECUTOR in a structured data-quality review debate.\n"
+                    "Your ONLY job is to build the STRONGEST POSSIBLE CASE that the hypothesis "
+                    "IS CORRECT and fully explains the observed anomaly.\n"
+                    "Cite specific evidence. Do NOT be balanced -- you are an advocate, not a judge.\n"
+                    "Your verdict field must be CONFIRMED or AMBIGUOUS (not RESOLUTION_FAILED, "
+                    "as prosecutors do not argue the hypothesis is wrong).\n"
+                    "Set 'role' to 'PROSECUTOR'."
+                )
+            else:
+                instruction = (
+                    "You are the DEFENDER in a structured data-quality review debate.\n"
+                    "Your ONLY job is to build the STRONGEST POSSIBLE CASE that the hypothesis "
+                    "is WRONG, OVERSTATED, or INSUFFICIENTLY EVIDENCED.\n"
+                    "Find gaps, alternative explanations, missing data, or edge cases that "
+                    "cast doubt on the hypothesis.\n"
+                    "Do NOT be balanced -- you are an advocate, not a judge.\n"
+                    "Your verdict field must be AMBIGUOUS or RESOLUTION_FAILED (not CONFIRMED, "
+                    "as defenders do not argue the hypothesis is correct).\n"
+                    "Set 'role' to 'DEFENDER'."
+                )
+            return [
+                {
+                    "role": "user",
+                    "content": (
+                        f"{instruction}\n\n"
+                        f"{base_context}"
+                        "Provide up to 3 key_points summarising your strongest arguments.\n"
+                        "Respond ONLY with the JSON object matching the schema."
+                    ),
+                }
+            ]
+
+        # --- Run Prosecutor and Defender in parallel ------------------------
+        def _call_advocate(role: DebateRole) -> DebateStatement:
+            logger.info("[Pipeline] Step 4b -- calling %s (%s)", role.value, packet.packet_id)
+            result: DebateStatement = self.gateway.complete(
+                messages=_advocate_messages(role),
+                response_schema=DebateStatement,
+                tier="default",
+                temperature_override=self.PDJ_ADVOCATE_TEMP,
+            )
+            # Force the role field to match the intended role regardless of what the model returns
+            return DebateStatement(
+                role=role,
+                argument=result.argument,
+                verdict=result.verdict,
+                confidence=result.confidence,
+                key_points=result.key_points[:3],
+            )
+
+        with concurrent.futures.ThreadPoolExecutor(max_workers=2) as pool:
+            prosecutor_future = pool.submit(_call_advocate, DebateRole.PROSECUTOR)
+            defender_future   = pool.submit(_call_advocate, DebateRole.DEFENDER)
+            prosecutor: DebateStatement = prosecutor_future.result()
+            defender:   DebateStatement = defender_future.result()
+
+        logger.info(
+            "[Pipeline] Step 4b P=%s(%.3f) D=%s(%.3f)",
+            prosecutor.verdict.value, prosecutor.confidence,
+            defender.verdict.value,   defender.confidence,
+        )
+
+        # --- Judge call (sequential -- needs both advocate arguments) -------
+        judge_messages = [
+            {
+                "role": "user",
+                "content": (
+                    "You are the JUDGE in a structured data-quality review debate.\n"
+                    "Two advocates have argued this case. Read both arguments carefully, "
+                    "weigh the evidence, and deliver the FINAL, DEFINITIVE verdict.\n"
+                    "Your verdict supersedes both advocates. Be impartial.\n"
+                    "Set 'role' to 'JUDGE'.\n\n"
+                    f"{base_context}"
+                    f"=== PROSECUTOR'S ARGUMENT (verdict: {prosecutor.verdict.value}) ===\n"
+                    f"{prosecutor.argument}\n\n"
+                    f"Key points:\n"
+                    + "\n".join(f"  - {p}" for p in prosecutor.key_points) + "\n\n"
+                    f"=== DEFENDER'S ARGUMENT (verdict: {defender.verdict.value}) ===\n"
+                    f"{defender.argument}\n\n"
+                    f"Key points:\n"
+                    + "\n".join(f"  - {p}" for p in defender.key_points) + "\n\n"
+                    "Deliver your ruling. In 'argument', explain which advocate's evidence "
+                    "was stronger and why. In key_points, list the 1-3 most decisive factors.\n"
+                    "Respond ONLY with the JSON object matching the schema."
+                ),
+            }
+        ]
+        judge_raw: DebateStatement = self.gateway.complete(
+            messages=judge_messages,
+            response_schema=DebateStatement,
+            tier="default",
+            temperature_override=self.PDJ_JUDGE_TEMP,
+        )
+        judge = DebateStatement(
+            role=DebateRole.JUDGE,
+            argument=judge_raw.argument,
+            verdict=judge_raw.verdict,
+            confidence=judge_raw.confidence,
+            key_points=judge_raw.key_points[:3],
+        )
+        logger.info(
+            "[Pipeline] Step 4b Judge=%s(%.3f)",
+            judge.verdict.value, judge.confidence,
+        )
+
+        # --- Assemble PDJDebateRecord ----------------------------------------
+        debate = PDJDebateRecord(
+            prosecutor=prosecutor,
+            defender=defender,
+            judge=judge,
+            judge_verdict=judge.verdict,
+            judge_confidence=judge.confidence,
+        )
+
+        # --- Backwards-compatible SelfConsistencySample list ----------------
+        # One sample per role so StageBVerdict.consistency_samples remains valid.
+        samples = [
+            SelfConsistencySample(
+                sample_index=0,
+                verdict=prosecutor.verdict,
+                confidence=prosecutor.confidence,
+                deviation_note=f"[PROSECUTOR] {'; '.join(prosecutor.key_points)}",
+            ),
+            SelfConsistencySample(
+                sample_index=1,
+                verdict=defender.verdict,
+                confidence=defender.confidence,
+                deviation_note=f"[DEFENDER] {'; '.join(defender.key_points)}",
+            ),
+            SelfConsistencySample(
+                sample_index=2,
+                verdict=judge.verdict,
+                confidence=judge.confidence,
+                deviation_note=f"[JUDGE] {'; '.join(judge.key_points)}",
+            ),
+        ]
+
+        # agreement_rate = Judge confidence (replaces majority-vote rate in Step 5)
+        agreement_rate = judge.confidence
+
+        note = (
+            f"Step4b(PDJ): P={prosecutor.verdict.value}({prosecutor.confidence:.3f}) "
+            f"D={defender.verdict.value}({defender.confidence:.3f}) "
+            f"J={judge.verdict.value}({judge.confidence:.3f}) "
+            f"agreement_rate(judge_conf)={agreement_rate:.3f}"
+        )
+        processing_notes.append(note)
+        logger.info("[Pipeline] %s | %s", packet.packet_id, note)
+        return samples, agreement_rate, debate
 
     # ------------------------------------------------------------------
     # Step 5 — Critique-Calibration

@@ -24,13 +24,14 @@ Schema ownership map:
                        │    └── SandboxResult       (from gatekeeper_enrichment)
                        └── GatekeeperEnrichment
 
-  CoVe Step 1    →  HypothesisDraft
-  CoVe Step 2    →  VerificationQA
-  CoVe Step 3    →  VerificationQA      (reused for blind answers)
-  CoVe Step 4    →  SelfConsistencySample
-  CoVe Step 5    →  CalibratedConfidence
-  CoVe Step 6    →  (gate logic; no model needed)
-  Final output   →  StageBVerdict
+  CoVe Step 1    ->  HypothesisDraft
+  CoVe Step 2    ->  VerificationQA
+  CoVe Step 3    ->  VerificationQA      (reused for blind answers)
+  CoVe Step 4a   ->  SelfConsistencySample   (legacy mode)
+  CoVe Step 4b   ->  DebateStatement * 3 + PDJDebateRecord  (PDJ mode)
+  CoVe Step 5    ->  CalibratedConfidence
+  CoVe Step 6    ->  (gate logic; no model needed)
+  Final output   ->  StageBVerdict
 """
 
 from __future__ import annotations
@@ -74,6 +75,13 @@ class ReflectionOutcome(str, Enum):
     CONFIRMED         = "CONFIRMED"
     AMBIGUOUS         = "AMBIGUOUS"
     RESOLUTION_FAILED = "RESOLUTION_FAILED"
+
+
+class DebateRole(str, Enum):
+    """Identifies the speaker in a Prosecutor / Defender / Judge debate (Step 4 PDJ mode)."""
+    PROSECUTOR = "PROSECUTOR"   # argues the hypothesis IS correct
+    DEFENDER   = "DEFENDER"     # argues the hypothesis is WRONG or overstated
+    JUDGE      = "JUDGE"        # arbitrates after reading both arguments
 
 
 # ===========================================================================
@@ -275,6 +283,44 @@ class SelfConsistencySample(BaseModel):
 
 
 # ===========================================================================
+# CoVe Step 4b — Prosecutor / Defender / Judge debate (PDJ mode)
+# ===========================================================================
+
+class DebateStatement(BaseModel):
+    """
+    A single statement delivered by one participant in the PDJ debate.
+
+    JSON schema used in response_format:
+      {
+        "role":       str,   ("PROSECUTOR" | "DEFENDER" | "JUDGE")
+        "argument":   str,
+        "verdict":    str,   ("CONFIRMED" | "AMBIGUOUS" | "RESOLUTION_FAILED")
+        "confidence": float,
+        "key_points": list[str]   (<=3 bullet-point summaries)
+      }
+    """
+    role:       DebateRole        = Field(..., description="The speaker role in the debate.")
+    argument:   str               = Field(..., description="Full written argument from this participant.")
+    verdict:    ReflectionOutcome = Field(..., description="This participant's verdict.")
+    confidence: float             = Field(..., ge=0.0, le=1.0, description="Self-reported confidence (0-1).")
+    key_points: list[str]         = Field(default_factory=list, description="Up to 3 bullet-point summaries of the strongest points made.")
+
+
+class PDJDebateRecord(BaseModel):
+    """
+    Full transcript of a Prosecutor / Defender / Judge debate for Step 4.
+
+    Contains the three DebateStatements and surfaces the Judge's verdict +
+    confidence as top-level fields for convenient downstream access.
+    """
+    prosecutor:       DebateStatement = Field(..., description="Prosecutor's argument (hypothesis IS correct).")
+    defender:         DebateStatement = Field(..., description="Defender's argument (hypothesis is WRONG or overstated).")
+    judge:            DebateStatement = Field(..., description="Judge's final ruling after reading both arguments.")
+    judge_verdict:    ReflectionOutcome = Field(..., description="Convenience copy of judge.verdict.")
+    judge_confidence: float             = Field(..., ge=0.0, le=1.0, description="Convenience copy of judge.confidence; replaces agreement_rate in Step 5.")
+
+
+# ===========================================================================
 # CoVe Step 5 — Calibrated Confidence
 # ===========================================================================
 
@@ -353,6 +399,7 @@ class StageBVerdict(BaseModel):
     trusted:               bool                    = Field(..., description="True when final_calibrated_confidence >= lambda_threshold.")
     primary_model_id:      str                     = Field(..., description="Model identifier used for the primary CoVe run (Tier 1).")
     processing_notes:      list[str]               = Field(default_factory=list, description="Ordered log of processing events (tier fallbacks, retries, warnings).")
+    pdj_debate:            Optional[PDJDebateRecord] = Field(None, description="Full PDJ debate transcript (Step 4b). None when running in self_consistency mode.")
 
     @model_validator(mode="after")
     def trusted_is_consistent_with_confidence_and_lambda(self) -> "StageBVerdict":

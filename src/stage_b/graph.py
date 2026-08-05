@@ -55,6 +55,7 @@ from typing_extensions import TypedDict
 from stage_b.schemas import (
     EvidencePacket,
     HypothesisDraft,
+    PDJDebateRecord,
     VerificationQA,
     SelfConsistencySample,
     CalibratedConfidence,
@@ -101,6 +102,8 @@ class AegisState(TypedDict):
     # -- Step 4 output -------------------------------------------------------
     consistency_samples:    list | None
     agreement_rate:         float | None
+    pdj_debate:             dict | None   # PDJDebateRecord.model_dump(), None in legacy mode
+    step4_mode:             str  | None   # "self_consistency" or "pdj" (recorded at run time)
 
     # -- Step 5 output -------------------------------------------------------
     calibrated_confidence:  dict | None   # CalibratedConfidence.model_dump()
@@ -173,7 +176,7 @@ def node_blind_verification(state: AegisState) -> dict:
 
 
 def node_self_consistency(state: AegisState) -> dict:
-    """Step 4 -- Self-consistency sampling (3 independent calls at temp=0.3)."""
+    """Step 4a -- Self-consistency sampling (3 independent calls at temp=0.3)."""
     logger.info("[Graph] node_self_consistency -- %s", state["packet_id"])
     packet     = _packet(state)
     notes: list[str] = list(state["processing_notes"])
@@ -185,6 +188,27 @@ def node_self_consistency(state: AegisState) -> dict:
     return {
         "consistency_samples": [s.model_dump(mode="json") for s in samples],
         "agreement_rate":      agreement_rate,
+        "pdj_debate":          None,
+        "step4_mode":          "self_consistency",
+        "processing_notes":    notes,
+    }
+
+
+def node_pdj_debate(state: AegisState) -> dict:
+    """Step 4b -- Prosecutor/Defender/Judge adversarial debate."""
+    logger.info("[Graph] node_pdj_debate -- %s", state["packet_id"])
+    packet     = _packet(state)
+    notes: list[str] = list(state["processing_notes"])
+    hypothesis = HypothesisDraft.model_validate(state["hypothesis"])
+    answered   = [VerificationQA.model_validate(q) for q in state["answered_qa"]]
+    samples, agreement_rate, debate = _judge._step4_pdj(
+        packet, hypothesis, answered, notes
+    )
+    return {
+        "consistency_samples": [s.model_dump(mode="json") for s in samples],
+        "agreement_rate":      agreement_rate,
+        "pdj_debate":          debate.model_dump(mode="json"),
+        "step4_mode":          "pdj",
         "processing_notes":    notes,
     }
 
@@ -367,6 +391,10 @@ def node_save_memory(state: AegisState) -> dict:
     calibrated = CalibratedConfidence.model_validate(state["calibrated_confidence"])
     cc_list    = [CrossCheckResult.model_validate(c) for c in (state.get("cross_check_results") or [])]
 
+    # Deserialise PDJ debate if present
+    raw_pdj = state.get("pdj_debate")
+    pdj_debate = PDJDebateRecord.model_validate(raw_pdj) if raw_pdj else None
+
     final_outcome    = ReflectionOutcome(state["final_outcome"])
     lambda_threshold = state["lambda_threshold"]
     trusted          = state["trusted"]
@@ -397,6 +425,7 @@ def node_save_memory(state: AegisState) -> dict:
         trusted=trusted,
         primary_model_id=primary_model_id,
         processing_notes=notes,
+        pdj_debate=pdj_debate,
     )
 
     elapsed = state.get("elapsed_s") or 0.0
@@ -431,6 +460,22 @@ def node_auto_save(state: AegisState) -> dict:
 # ===========================================================================
 # Routing functions (conditional edges)
 # ===========================================================================
+
+def route_step4(state: AegisState) -> str:  # noqa: ARG001
+    """
+    Choose Step 4 mode from the STAGE_B_STEP4_MODE env-var.
+
+    Returns:
+        "self_consistency" -- legacy 3-sample majority-vote (default)
+        "pdj"              -- Prosecutor/Defender/Judge adversarial debate
+    """
+    mode = os.environ.get("STAGE_B_STEP4_MODE", "self_consistency").lower().strip()
+    if mode == "pdj":
+        logger.info("[Graph] route_step4 -> pdj")
+        return "pdj"
+    logger.info("[Graph] route_step4 -> self_consistency")
+    return "self_consistency"
+
 
 def route_after_trust_gate(state: AegisState) -> str:
     """
@@ -493,6 +538,7 @@ def build_graph(checkpointer: SqliteSaver):
     builder.add_node("node_verification_questions", node_verification_questions)
     builder.add_node("node_blind_verification",     node_blind_verification)
     builder.add_node("node_self_consistency",       node_self_consistency)
+    builder.add_node("node_pdj_debate",             node_pdj_debate)
     builder.add_node("node_critique",               node_critique)
     builder.add_node("node_trust_gate",             node_trust_gate)
     builder.add_node("node_tier2",                  node_tier2)
@@ -500,12 +546,22 @@ def build_graph(checkpointer: SqliteSaver):
     builder.add_node("node_save_memory",            node_save_memory)   # HITL path
     builder.add_node("node_auto_save",              node_auto_save)     # auto-confirm (no interrupt)
 
-    # -- Linear backbone -----------------------------------------------------
+    # -- Linear backbone up to Step 3 ----------------------------------------
     builder.add_edge(START,                          "node_hypothesis")
     builder.add_edge("node_hypothesis",              "node_verification_questions")
     builder.add_edge("node_verification_questions",  "node_blind_verification")
-    builder.add_edge("node_blind_verification",      "node_self_consistency")
+
+    # -- Step 4 conditional branch (self_consistency vs pdj) -----------------
+    builder.add_conditional_edges(
+        "node_blind_verification",
+        route_step4,
+        {
+            "self_consistency": "node_self_consistency",
+            "pdj":              "node_pdj_debate",
+        },
+    )
     builder.add_edge("node_self_consistency",        "node_critique")
+    builder.add_edge("node_pdj_debate",              "node_critique")
     builder.add_edge("node_critique",                "node_trust_gate")
 
     # -- Conditional fan-out from Trust Gate ---------------------------------
@@ -647,6 +703,8 @@ def make_initial_state(raw_packet: dict) -> AegisState:
         answered_qa=None,
         consistency_samples=None,
         agreement_rate=None,
+        pdj_debate=None,
+        step4_mode=None,
         calibrated_confidence=None,
         lambda_threshold=None,
         cross_check_results=None,

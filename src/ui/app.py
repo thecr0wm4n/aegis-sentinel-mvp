@@ -529,23 +529,53 @@ def _tab_transcript(verdict: dict) -> None:
             st.markdown(f"**A:** {q.get('answer','—')}")
             st.caption(f"Source: `{q.get('answer_source','—')}`")
 
-    # Step 4 — Self-consistency
-    st.markdown("### Step 4 — Self-Consistency Vote")
+    # Step 4 — Self-consistency or PDJ debate
+    pdj = verdict.get("pdj_debate")  # None in legacy mode
+    step4_label = "Step 4b — Prosecutor / Defender / Judge Debate" if pdj else "Step 4 — Self-Consistency Vote"
+    st.markdown(f"### {step4_label}")
     sc1, sc2, sc3 = st.columns(3)
     cols = [sc1, sc2, sc3]
+    _role_label = {0: "Prosecutor", 1: "Defender", 2: "Judge"} if pdj else {}
     for i, s in enumerate(samp):
         v = s.get("verdict", "UNKNOWN")
         c = s.get("confidence", 0)
         colour = {"CONFIRMED": "#3fb950", "AMBIGUOUS": "#d29922", "RESOLUTION_FAILED": "#f85149"}.get(v, "#8b949e")
+        label = _role_label.get(i, f"Sample {s.get('sample_index', i)}")
         with cols[i % 3]:
             _card(f"""
 <center>
-<div style='font-size:0.75rem;color:#8b949e'>Sample {s.get('sample_index',i)}</div>
+<div style='font-size:0.75rem;color:#8b949e'>{label}</div>
 <div style='font-size:1.3rem;font-weight:700;color:{colour}'>{v}</div>
 <div style='font-size:1rem;color:#c9d1d9'>{c:.0%}</div>
 {f"<div style='font-size:0.72rem;color:#8b949e;margin-top:4px'>{s.get('deviation_note','')}</div>" if s.get('deviation_note') else ''}
 </center>
 """, "card")
+
+    # PDJ debate transcript (only in PDJ mode)
+    if pdj:
+        st.markdown("")
+        _DEBATE_COLOURS = {
+            "PROSECUTOR": ("#f85149", "🔴"),
+            "DEFENDER":   ("#79c0ff", "🔵"),
+            "JUDGE":      ("#d29922", "⚖️"),
+        }
+        for role_key, participant in [
+            ("PROSECUTOR", pdj.get("prosecutor", {})),
+            ("DEFENDER",   pdj.get("defender",   {})),
+            ("JUDGE",      pdj.get("judge",       {})),
+        ]:
+            colour, icon = _DEBATE_COLOURS.get(role_key, ("#8b949e", "•"))
+            v = participant.get("verdict", "")
+            c = participant.get("confidence", 0)
+            v_colour = {"CONFIRMED": "#3fb950", "AMBIGUOUS": "#d29922", "RESOLUTION_FAILED": "#f85149"}.get(v, "#8b949e")
+            title = f"{icon} **{role_key.title()}** — <span style='color:{v_colour}'>{v}</span> ({c:.0%})"
+            with st.expander(title, expanded=(role_key == "JUDGE")):
+                st.markdown(participant.get("argument", "—"))
+                pts = participant.get("key_points", [])
+                if pts:
+                    st.markdown("**Key points:**")
+                    for pt in pts:
+                        st.markdown(f"- {pt}")
 
     # Step 5 — Calibration
     st.markdown("### Step 5 — Calibrated Confidence")
