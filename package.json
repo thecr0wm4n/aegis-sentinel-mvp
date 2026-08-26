@@ -1,0 +1,16 @@
+{
+  "name": "aegis-sentinel-root",
+  "version": "1.0.0",
+  "private": true,
+  "description": "AEGIS Sentinel root launcher scripts",
+  "scripts": {
+    "dev": "concurrently --kill-others-on-fail --names \"API,UI,ST\" --prefix-colors \"cyan,blue,magenta\" --prefix \"[{name}]\" \".venv/Scripts/uvicorn src.api.main:app --reload --port 8000\" \"npm --prefix frontend run dev\" \".venv/Scripts/python -m streamlit run src/ui/app.py --server.port 8501 --server.headless true\"",
+    "dev:api": ".venv/Scripts/uvicorn src.api.main:app --reload --port 8000",
+    "dev:ui": "npm --prefix frontend run dev",
+    "dev:streamlit": ".venv/Scripts/python -m streamlit run src/ui/app.py --server.port 8501 --server.headless true",
+    "dev:no-st": "concurrently --kill-others-on-fail --names \"API,UI\" --prefix-colors \"cyan,blue\" --prefix \"[{name}]\" \".venv/Scripts/uvicorn src.api.main:app --reload --port 8000\" \"npm --prefix frontend run dev\""
+  },
+  "devDependencies": {
+    "concurrently": "^9.0.0"
+  }
+}

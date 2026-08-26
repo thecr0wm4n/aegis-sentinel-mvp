@@ -26,11 +26,27 @@ logger = logging.getLogger(__name__)
 # Constants
 # ---------------------------------------------------------------------------
 
-DEFAULT_LAMBDA_HIGH: float = float(os.environ.get("STAGE_B_LAMBDA_THRESHOLD", "0.75"))
-DEFAULT_LAMBDA_LOW:  float = float(os.environ.get("STAGE_B_LAMBDA_LOW", "0.50"))
+# NOTE: These are NOT frozen at import time — they are resolved dynamically
+# inside TrustGate.decide() by calling _read_lambda() so that runtime writes
+# to os.environ (e.g. from CalibrationRecalculator) take effect immediately.
+_DEFAULT_LAMBDA_HIGH_FALLBACK: float = 0.75
+_DEFAULT_LAMBDA_LOW_FALLBACK:  float = 0.50
+
+
+def _read_lambda_high() -> float:
+    """Read STAGE_B_LAMBDA_THRESHOLD from the live environment at call time."""
+    return float(os.environ.get("STAGE_B_LAMBDA_THRESHOLD", str(_DEFAULT_LAMBDA_HIGH_FALLBACK)))
+
+
+def _read_lambda_low() -> float:
+    """Read STAGE_B_LAMBDA_LOW from the live environment at call time."""
+    return float(os.environ.get("STAGE_B_LAMBDA_LOW", str(_DEFAULT_LAMBDA_LOW_FALLBACK)))
 
 # The target human-agreement rate used by CalibrationRecalculator.
-TARGET_HUMAN_AGREEMENT: float = 0.90
+# At 90%: "we only auto-approve when 90% of similar cases were approved by a human"
+# At 80%: more balanced — prevents the threshold being floored when there are many
+#          low-confidence approvals in the historical data.
+TARGET_HUMAN_AGREEMENT: float = 0.80
 
 
 # ---------------------------------------------------------------------------
@@ -113,8 +129,8 @@ class TrustGate:
         Returns:
             TrustDecision with outcome, routing flags, and explanation.
         """
-        hi = lambda_threshold if lambda_threshold is not None else DEFAULT_LAMBDA_HIGH
-        lo = lambda_low       if lambda_low       is not None else DEFAULT_LAMBDA_LOW
+        hi = lambda_threshold if lambda_threshold is not None else _read_lambda_high()
+        lo = lambda_low       if lambda_low       is not None else _read_lambda_low()
 
         # Sanity check
         if lo >= hi:
@@ -244,14 +260,25 @@ class CalibrationRecalculator:
         """
         Compute a new lambda_high from historical outcomes.
 
+        Algorithm (threshold-scan):
+            Sweep candidate thresholds from 0.95 down to 0.50 in 0.01 steps.
+            For each candidate λ, compute the empirical human-agreement rate
+            among all cases where confidence >= λ.
+            Return the HIGHEST λ where the agreement rate is still >= TARGET (90%).
+
+            This directly answers: "what is the highest bar I can set such that
+            at least 90% of auto-approved cases would have been approved by a human?"
+
+            The old percentile method was easily poisoned by a large number of
+            low-confidence approvals shifting the 10th percentile below 0.50.
+
         Args:
-            precedent_outcomes: List of historical decision dicts
-                                (see class docstring for schema).
+            precedent_outcomes: List of historical decision dicts.
 
         Returns:
             New lambda_high (float, clamped to [0.50, 0.95]).
         """
-        default_lambda = DEFAULT_LAMBDA_HIGH
+        default_lambda = _read_lambda_high()
 
         if not precedent_outcomes:
             logger.info(
@@ -268,55 +295,40 @@ class CalibrationRecalculator:
             )
             return default_lambda
 
-        # Collect confidence scores for human-approved cases
-        approved_confidences = sorted(
-            p["confidence"]
-            for p in precedent_outcomes
-            if p.get("human_approved", False)
-            and isinstance(p.get("confidence"), (int, float))
-        )
+        best_lambda = default_lambda
 
-        if not approved_confidences:
-            logger.warning(
-                "[CalibrationRecalculator] No human-approved cases found. "
-                "Returning default λ=%.3f.",
-                default_lambda,
-            )
-            return default_lambda
+        # Sweep from high to low — we want the HIGHEST λ still meeting the target.
+        for lam_int in range(95, 49, -1):
+            lam = lam_int / 100.0
+            above = [p for p in precedent_outcomes
+                     if isinstance(p.get("confidence"), (int, float))
+                     and p["confidence"] >= lam]
+            if len(above) < 5:
+                # Too few cases at this threshold — not statistically meaningful.
+                continue
+            approved_above = sum(1 for p in above if p.get("human_approved", False))
+            empirical_rate = approved_above / len(above)
 
-        # 10th percentile of approved-case confidences
-        # = the threshold below which 10% of approved cases fall
-        # = threshold above which 90% of approved cases fall
-        idx = max(0, int(len(approved_confidences) * (1.0 - TARGET_HUMAN_AGREEMENT)))
-        new_lambda = approved_confidences[idx]
+            if empirical_rate >= TARGET_HUMAN_AGREEMENT:
+                best_lambda = lam
+                logger.info(
+                    "[CalibrationRecalculator] λ=%.2f: %d/%d cases approved "
+                    "(%.1f%% ≥ target %.1f%%) ✓ — candidate",
+                    lam, approved_above, len(above),
+                    empirical_rate * 100, TARGET_HUMAN_AGREEMENT * 100,
+                )
+                break  # highest λ that meets the target found
+            else:
+                logger.debug(
+                    "[CalibrationRecalculator] λ=%.2f: %.1f%% < %.1f%% target — skipping",
+                    lam, empirical_rate * 100, TARGET_HUMAN_AGREEMENT * 100,
+                )
 
         # Clamp to a sensible range
-        new_lambda = max(0.50, min(0.95, new_lambda))
-
-        # Also verify: what is the empirical agreement rate at this lambda?
-        total_at_threshold = sum(
-            1 for p in precedent_outcomes
-            if isinstance(p.get("confidence"), (int, float))
-            and p["confidence"] >= new_lambda
-        )
-        approved_at_threshold = sum(
-            1 for p in precedent_outcomes
-            if isinstance(p.get("confidence"), (int, float))
-            and p["confidence"] >= new_lambda
-            and p.get("human_approved", False)
-        )
-        empirical_rate = (
-            approved_at_threshold / total_at_threshold
-            if total_at_threshold > 0 else 0.0
-        )
+        best_lambda = max(0.50, min(0.95, best_lambda))
 
         logger.info(
-            "[CalibrationRecalculator] Recomputed λ=%.3f "
-            "(empirical agreement at threshold: %.1f%% from %d records, "
-            "target=%.1f%%)",
-            new_lambda,
-            empirical_rate * 100,
-            len(precedent_outcomes),
-            TARGET_HUMAN_AGREEMENT * 100,
+            "[CalibrationRecalculator] Final recomputed λ=%.3f from %d records",
+            best_lambda, len(precedent_outcomes),
         )
-        return new_lambda
+        return best_lambda

@@ -1,0 +1,109 @@
+@import "tailwindcss";
+
+:root {
+  --bg:        #060B14;
+  --surface:   rgba(14, 23, 38, 0.85);
+  --border:    rgba(6, 182, 212, 0.15);
+  --teal:      #06B6D4;
+  --cyan:      #22D3EE;
+  --emerald:   #10B981;
+  --amber:     #F59E0B;
+  --rose:      #F43F5E;
+  --text:      #E2E8F0;
+  --muted:     #64748B;
+}
+
+@theme inline {
+  --color-background: var(--bg);
+  --color-foreground: var(--text);
+  --font-sans: "Inter", ui-sans-serif, system-ui;
+  --font-mono: "JetBrains Mono", "Fira Code", monospace;
+}
+
+html,
+body {
+  background: var(--bg);
+  color: var(--text);
+  font-family: "Inter", ui-sans-serif, system-ui;
+  -webkit-font-smoothing: antialiased;
+}
+
+/* Custom scrollbar */
+::-webkit-scrollbar          { width: 5px; height: 5px; }
+::-webkit-scrollbar-track    { background: rgba(14, 23, 38, 0.5); }
+::-webkit-scrollbar-thumb    { background: rgba(6, 182, 212, 0.4); border-radius: 3px; }
+::-webkit-scrollbar-thumb:hover { background: rgba(6, 182, 212, 0.7); }
+
+/* Glass card base */
+.glass {
+  background: rgba(14, 23, 38, 0.72);
+  backdrop-filter: blur(20px);
+  -webkit-backdrop-filter: blur(20px);
+  border: 1px solid var(--border);
+  border-radius: 16px;
+}
+
+/* Glow effects */
+.glow-teal { box-shadow: 0 0 24px rgba(6,182,212,0.25), 0 0 60px rgba(6,182,212,0.08); }
+.glow-emerald { box-shadow: 0 0 24px rgba(16,185,129,0.25); }
+.glow-amber { box-shadow: 0 0 24px rgba(245,158,11,0.25); }
+.glow-rose { box-shadow: 0 0 24px rgba(244,63,94,0.25); }
+
+/* Verdict badge */
+.badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 10px;
+  border-radius: 999px;
+  font-size: 0.7rem;
+  font-weight: 700;
+  letter-spacing: 0.05em;
+  border: 1px solid;
+}
+
+/* Code block */
+.code-block {
+  background: rgba(6, 11, 20, 0.9);
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  padding: 12px 16px;
+  font-family: "JetBrains Mono", monospace;
+  font-size: 0.8rem;
+  color: #7DD3FA;
+  overflow-x: auto;
+  line-height: 1.7;
+}
+
+/* Confidence bar */
+.conf-track {
+  height: 6px;
+  background: rgba(6,182,212,0.1);
+  border-radius: 3px;
+}
+.conf-fill {
+  height: 6px;
+  border-radius: 3px;
+  transition: width 0.6s cubic-bezier(0.4,0,0.2,1);
+}
+
+/* Animations */
+@keyframes fadeUp {
+  from { opacity: 0; transform: translateY(20px); }
+  to   { opacity: 1; transform: translateY(0); }
+}
+@keyframes pulseRing {
+  0%   { box-shadow: 0 0 0 0 rgba(244,63,94,0.5); }
+  70%  { box-shadow: 0 0 0 10px rgba(244,63,94,0); }
+  100% { box-shadow: 0 0 0 0 rgba(244,63,94,0); }
+}
+@keyframes shimmer {
+  0%   { background-position: -200% 0; }
+  100% { background-position: 200% 0; }
+}
+.animate-fade-up { animation: fadeUp 0.5s ease both; }
+.pulse-ring { animation: pulseRing 2s infinite; }
+.shimmer {
+  background: linear-gradient(90deg, rgba(14,23,38,0) 0%, rgba(6,182,212,0.15) 50%, rgba(14,23,38,0) 100%);
+  background-size: 200% 100%;
+  animation: shimmer 1.5s infinite;
+}

@@ -320,8 +320,10 @@ def _maybe_recalibrate_lambda() -> None:
     threshold using CalibrationRecalculator.
 
     Requires >= 20 human-reviewed rows in accuracy_log.csv to proceed.
-    The new lambda is written to os.environ so _compute_lambda() picks it up
-    for subsequent pipeline runs within this server process.
+
+    The new lambda is written to BOTH os.environ (so trust_gate.py picks it up
+    immediately in the current server process) AND persisted to the .env file
+    (so the dashboard slider reflects it and it survives server restarts).
     A Streamlit toast notification informs the reviewer of the result.
     """
     history = load_reviewed_history()
@@ -334,9 +336,23 @@ def _maybe_recalibrate_lambda() -> None:
         return
 
     new_lambda = CalibrationRecalculator().recompute_lambda(history)
-    os.environ["STAGE_B_LAMBDA_THRESHOLD"] = str(round(new_lambda, 4))
+    rounded = round(new_lambda, 4)
+
+    # 1. Update live process environment — trust_gate reads this dynamically now
+    os.environ["STAGE_B_LAMBDA_THRESHOLD"] = str(rounded)
+
+    # 2. Persist to .env file — dashboard slider and server restarts will reflect this
+    try:
+        from dotenv import set_key
+        _env_file = Path(__file__).resolve().parents[2] / ".env"
+        set_key(str(_env_file), "STAGE_B_LAMBDA_THRESHOLD", f"{rounded:.4f}")
+        persisted = True
+    except Exception:
+        persisted = False
+
+    persist_note = " (persisted to .env)" if persisted else " (in-memory only — .env write failed)"
     st.toast(
-        f"λ recalibrated to {new_lambda:.3f} from {n} genuine human reviews.",
+        f"λ recalibrated to {new_lambda:.3f} from {n} genuine human reviews{persist_note}.",
         icon="📊",
     )
 

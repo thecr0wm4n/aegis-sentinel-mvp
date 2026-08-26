@@ -1,23 +1,30 @@
 [
   {
-    "packet_id": "PKT-DEMO-DORMANT-001",
-    "reviewer_name": "Fedi",
-    "execution_logic": "STATUS_MAP = {'A': True, 'C': False}\nis_active = STATUS_MAP.get(account_status_code, True)\n# BUG: 'D' (Dormant) falls through to default True",
-    "human_correction_note": "Dormant accounts (account_status_code='D') are EXEMPT from all fees and must be mapped to is_active=False. Per SOX compliance section 4.3.1 and PRECEDENT-042, dormant accounts must NOT be treated as active for any fee deduction purposes. Correct the STATUS_MAP to include {'D': False} explicitly.",
-    "timestamp": "2026-07-19T15:28:03.862385Z"
+    "packet_id": "PKT-000005",
+    "reviewer_name": "TestFix",
+    "execution_logic": "",
+    "human_correction_note": "AI verdict CONFIRMED. Reviewer TestFix agreed with Stage B Judge analysis.",
+    "timestamp": "2026-08-19T14:20:36.724130Z"
   },
   {
-    "packet_id": "PKT-000010",
+    "packet_id": "PKT-000066",
     "reviewer_name": "Fedi",
-    "execution_logic": "STATUS_MAP = {'A': True, 'D': False, ' ': False}; df['is_active'] = df['ACCT_STAT_CD'].map(STATUS_MAP)",
-    "human_correction_note": "AI verdict CONFIRMED: CONFIRMED. Reviewer Fedi agreed with Stage B Judge analysis.",
-    "timestamp": "2026-07-21T09:59:07.955550Z"
+    "execution_logic": "",
+    "human_correction_note": "AI verdict CONFIRMED. Reviewer Fedi agreed with Stage B Judge analysis.",
+    "timestamp": "2026-08-19T14:27:53.285324Z"
   },
   {
-    "packet_id": "PKT-000001",
-    "reviewer_name": "Fedi",
-    "execution_logic": "STATUS_MAP = {'A': True, 'D': False, ' ': False}; df['is_active'] = df['ACCT_STAT_CD'].map(STATUS_MAP)",
-    "human_correction_note": "Blank ACCT_STAT_CD (' ') must be mapped to is_active=False per legacy contract clause 7.4. Defaulting blank status codes to True is strictly prohibited.\n\n",
-    "timestamp": "2026-07-21T10:26:30.663565Z"
+    "packet_id": "PKT-000067",
+    "reviewer_name": "Amir",
+    "execution_logic": "",
+    "human_correction_note": "AI verdict CONFIRMED. Reviewer Amir agreed with Stage B Judge analysis.",
+    "timestamp": "2026-08-19T14:29:19.214617Z"
+  },
+  {
+    "packet_id": "PKT-000095",
+    "reviewer_name": "Amir",
+    "execution_logic": "",
+    "human_correction_note": "AI verdict CONFIRMED. Reviewer Amir agreed with Stage B Judge analysis.",
+    "timestamp": "2026-08-19T14:33:22.933433Z"
   }
 ]

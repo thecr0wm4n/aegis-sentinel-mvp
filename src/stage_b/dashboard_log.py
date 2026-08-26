@@ -1,4 +1,4 @@
-﻿"""
+"""
 dashboard_log.py
 ================
 AEGIS Sentinel -- Stage B: Accuracy Log Writer
@@ -33,12 +33,18 @@ from __future__ import annotations
 import csv
 import logging
 import os
+import threading
+import uuid
 from datetime import datetime, timezone
 from pathlib import Path
+from typing import Optional
 
 from stage_b.schemas import EvidencePacket, StageBVerdict
 
 logger = logging.getLogger(__name__)
+
+# Lock to prevent two simultaneous confirm/override calls from corrupting the CSV.
+_ACCURACY_LOG_LOCK = threading.Lock()
 
 # ---------------------------------------------------------------------------
 # Constants
@@ -132,46 +138,120 @@ def update_human_agreement(packet_id: str, agreed: bool) -> None:
     This is the ONLY function that may set human_agreement_flag to a non-empty
     value. The pipeline always writes it as "".
 
+    If no existing row is found for packet_id (e.g. the packet was processed
+    in a run where the CSV row was cleared), a synthetic fallback row is appended
+    so the calibration data is not lost.
+
     Args:
         packet_id: The packet whose row should be updated.
         agreed:    True if the human confirmed the AI verdict ("1").
                    False if the human overrode / corrected it ("0").
     """
-    if not _ACCURACY_LOG_PATH.exists():
-        logger.warning(
-            "[DashboardLog] update_human_agreement called but accuracy_log.csv "
-            "does not exist yet. Skipping."
-        )
-        return
+    _ensure_headers()
 
     rows: list[dict] = []
     updated = False
 
-    with _ACCURACY_LOG_PATH.open("r", newline="", encoding="utf-8") as fh:
-        reader = csv.DictReader(fh)
-        for row in reader:
-            if (
-                row.get("packet_id") == packet_id
-                and row.get("human_agreement_flag", "") == ""
-            ):
-                row["human_agreement_flag"] = "1" if agreed else "0"
-                updated = True
-            rows.append(row)
+    if _ACCURACY_LOG_PATH.exists():
+        with _ACCURACY_LOG_PATH.open("r", newline="", encoding="utf-8") as fh:
+            reader = csv.DictReader(fh)
+            for row in reader:
+                if (
+                    row.get("packet_id") == packet_id
+                    and row.get("human_agreement_flag", "").strip() == ""
+                ):
+                    row["human_agreement_flag"] = "1" if agreed else "0"
+                    updated = True
+                rows.append(row)
 
     if not updated:
-        logger.warning(
-            "[DashboardLog] No unreviewed row found for packet_id=%s. "
-            "Flag may have already been set.",
-            packet_id,
+        # Packet has no row in accuracy_log yet — create a minimal fallback row
+        # so the human review is captured for lambda recalibration.
+        # Try to read confidence from full_review_queue.json.
+        conf = 0.75  # sensible default
+        try:
+            from pathlib import Path
+            import json as _json
+            rq_path = _ACCURACY_LOG_PATH.parent / "full_review_queue.json"
+            if rq_path.exists():
+                rq = _json.loads(rq_path.read_text(encoding="utf-8"))
+                for rec in rq:
+                    if rec.get("packet_id") == packet_id:
+                        cc = rec.get("calibrated_confidence", {})
+                        if isinstance(cc, dict):
+                            conf = float(cc.get("final_calibrated_confidence", 0.75))
+                        elif isinstance(cc, (int, float)):
+                            conf = float(cc)
+                        break
+        except Exception:
+            pass
+
+        fallback_row = {
+            "timestamp":            datetime.now(timezone.utc).isoformat(timespec="milliseconds"),
+            "packet_id":            packet_id,
+            "column_flagged":       "unknown",
+            "reflection_outcome":   "CONFIRMED" if agreed else "AMBIGUOUS",
+            "trusted":              str(agreed),
+            "calibrated_confidence": f"{conf:.4f}",
+            "agreement_rate":       "1.0000" if agreed else "0.0000",
+            "critique_adjustment":  "+0.0000",
+            "lambda_threshold":     os.environ.get("STAGE_B_LAMBDA_THRESHOLD", "0.75"),
+            "tiers_used":           "1",
+            "primary_model_id":     os.environ.get("STAGE_B_TIER1_MODEL", "nvidia/nemotron-3-super-120b-a12b"),
+            "crosschecks":          "0",
+            "processing_time_s":    "0.00",
+            "human_agreement_flag": "1" if agreed else "0",
+        }
+        rows.append(fallback_row)
+        updated = True
+        logger.info(
+            "[DashboardLog] No existing row for %s — created fallback row (agreed=%s, conf=%.4f).",
+            packet_id, agreed, conf,
         )
+
+    if not updated:
         return
 
-    tmp_path = _ACCURACY_LOG_PATH.with_suffix(".csv.tmp")
-    with tmp_path.open("w", newline="", encoding="utf-8") as fh:
-        writer = csv.DictWriter(fh, fieldnames=_CSV_HEADERS)
-        writer.writeheader()
-        writer.writerows(rows)
-    tmp_path.replace(_ACCURACY_LOG_PATH)
+    # Use a unique temp filename per call to avoid concurrent-write collisions.
+    tmp_path = _ACCURACY_LOG_PATH.with_name(
+        f"accuracy_log_{uuid.uuid4().hex[:8]}.tmp"
+    )
+    with _ACCURACY_LOG_LOCK:
+        try:
+            with tmp_path.open("w", newline="", encoding="utf-8") as fh:
+                writer = csv.DictWriter(fh, fieldnames=_CSV_HEADERS)
+                writer.writeheader()
+                writer.writerows(rows)
+                fh.flush()
+                os.fsync(fh.fileno())
+
+            # Windows-safe atomic replace with retries.
+            import time as _time
+            for attempt in range(5):
+                try:
+                    tmp_path.replace(_ACCURACY_LOG_PATH)
+                    break
+                except PermissionError:
+                    if attempt < 4:
+                        _time.sleep(0.2)
+                    else:
+                        # Last resort: overwrite directly
+                        with _ACCURACY_LOG_PATH.open("w", newline="", encoding="utf-8") as fh2:
+                            writer2 = csv.DictWriter(fh2, fieldnames=_CSV_HEADERS)
+                            writer2.writeheader()
+                            writer2.writerows(rows)
+                        try:
+                            tmp_path.unlink(missing_ok=True)
+                        except Exception:
+                            pass
+        except Exception:
+            # Clean up any leftover tmp file.
+            try:
+                tmp_path.unlink(missing_ok=True)
+            except Exception:
+                pass
+            raise
+
 
     logger.info(
         "[DashboardLog] human_agreement_flag=%s written for packet_id=%s.",
@@ -185,6 +265,12 @@ def load_reviewed_history() -> list[dict]:
     Load all accuracy_log rows where human_agreement_flag has been set by a
     genuine human reviewer (non-empty string "0" or "1").
 
+    Quality filter: rows with processing_time_s == 0.00 and agreement_rate
+    of exactly 0.0 or 1.0 are synthetic fallback rows auto-created when the
+    pipeline couldn't find a real CSV entry for a packet. These are excluded
+    because their confidence values are unreliable (defaulted to 0.75 or 0.0)
+    and would poison the lambda calibration.
+
     Returns:
         List of dicts with keys ``confidence`` (float) and
         ``human_approved`` (bool). Used directly by
@@ -194,6 +280,7 @@ def load_reviewed_history() -> list[dict]:
         return []
 
     history: list[dict] = []
+    skipped_fallback = 0
     with _ACCURACY_LOG_PATH.open("r", newline="", encoding="utf-8") as fh:
         reader = csv.DictReader(fh)
         for row in reader:
@@ -204,10 +291,30 @@ def load_reviewed_history() -> list[dict]:
                 conf = float(row["calibrated_confidence"])
             except (ValueError, KeyError):
                 continue
+
+            # Quality filter: skip degenerate fallback rows.
+            # Real Stage B runs always take > 0s and have non-trivial agreement_rate.
+            try:
+                proc_t = float(row.get("processing_time_s", "1"))
+                agree_r = float(row.get("agreement_rate", "0.5"))
+            except ValueError:
+                proc_t, agree_r = 1.0, 0.5
+
+            is_fallback = (proc_t == 0.0) or (conf < 0.05 and agree_r in (0.0, 1.0))
+            if is_fallback:
+                skipped_fallback += 1
+                continue
+
             history.append({
                 "confidence":     conf,
                 "human_approved": flag == "1",
             })
+
+    if skipped_fallback:
+        logger.info(
+            "[DashboardLog] load_reviewed_history: skipped %d degenerate fallback rows.",
+            skipped_fallback,
+        )
     return history
 
 

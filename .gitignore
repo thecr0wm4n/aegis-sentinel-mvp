@@ -28,6 +28,7 @@ data/escalation_queue.json
 data/fast_track_queue.json
 data/manual_investigation_queue.json
 data/stage_b_checkpoint.json
+data/paused_verdicts_detail.json
 
 # Keep these in version control (small, human-authored or curated)
 !data/full_review_queue.json
@@ -59,3 +60,14 @@ src/ui/smoke_test_dashboard.py
 
 # LangGraph SQLite checkpointer
 data/aegis_checkpoints.db
+
+# ── Node / Frontend ───────────────────────────────────────────────────────────
+node_modules/
+.next/
+*.tsbuildinfo
+
+# ── Temporary / Backup files ──────────────────────────────────────────────────
+*.bak
+*.tmp
+data/*.bak
+data/*.tmp

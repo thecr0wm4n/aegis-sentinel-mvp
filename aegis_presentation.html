@@ -530,7 +530,7 @@ const MACRO = [
       { id:'j1', num:1, label:'Draft Hypothesis', desc:'Root cause + cited nodes' },
       { id:'j2', num:2, label:'Generate Qs', desc:'Blind question generation' },
       { id:'j3', num:3, label:'Blind Verification', desc:'Answers without hypothesis' },
-      { id:'j4', num:4, label:'Self-Consistency', desc:'3× at temp 0.3' },
+      { id:'j4', num:4, label:'Consensus / PDJ', desc:'Option 1: 3× Vote | Option 2: Debate' },
       { id:'j5', num:5, label:'Critique-Calibrate', desc:'Confidence recalibration' },
       { id:'j6', num:6, label:'Trust-or-Escalate', desc:'λ gate → route' },
     ]
@@ -760,7 +760,7 @@ Q-002 [<span class="str">governance</span>]:
   j3:{ title:'Blind Verification', stage:'Stage B: AI Judge',
     input:'Evidence packet + questions from Step 2. <strong>Hypothesis from Step 1 is withheld.</strong>',
     output:'Same <code>VerificationQA</code> list, now with <code>answer</code> and <code>answer_source</code> filled.',
-    mechanics:`This is the <strong>"blind"</strong> in Chain-of-Verification. The answering model sees the evidence and the questions — but never the proposed hypothesis. If the blind answers confirm the hypothesis, confidence rises. If they contradict it, Stage 5 penalises confidence. The separation prevents the model from just echoing back its own prior reasoning — eliminating confirmation bias at the architectural level.`,
+    mechanics:`This is the <strong>"blind"</strong> in Chain-of-Verification. The answering model sees the evidence and the questions — but never the proposed hypothesis. If the blind answers confirm the hypothesis, confidence rises. If they contradict it, Stage 5 penalises confidence. The separation prevents the model from echoing back its own prior reasoning. The blind answers are passed to Step 4 (Self-Consistency or PDJ) as raw evidence.`,
     tech:`<span class="tier t1">Tier 1 — NVIDIA NIM</span> <span class="chip chip-rose">Hypothesis still withheld</span> <span class="chip chip-green">include_enrichment=True</span>`,
     example:`<div class="code-block">Q-001 Answer: <span class="str">"STATUS_MAP.get(code, True) returns True \
 for any key not in the map. For code='D' this \
@@ -768,21 +768,25 @@ defaults to True — incorrectly marking dormant \
 accounts as active."</span>
 source: <span class="str">"execution_logic"</span>  <span class="cm"># confirmed from code</span></div>`},
 
-  j4:{ title:'Self-Consistency Sampling', stage:'Stage B: AI Judge',
+  j4:{ title:'Self-Consistency / PDJ Debate', stage:'Stage B: AI Judge',
     input:'Full context: evidence packet + hypothesis + answered Q&A.',
-    output:'3 independent <code>SelfConsistencySample</code> objects + computed <code>agreement_rate</code>.',
-    mechanics:`The same prompt is sent 3 times at <strong>temperature=0.3</strong> (low but not zero, to surface genuine uncertainty). Each call produces an independent verdict: CONFIRMED / AMBIGUOUS / RESOLUTION_FAILED. The <strong>agreement_rate</strong> is <code>count(majority_verdict) / 3</code>. This rate — not the AI\'s stated confidence — is the ground truth signal fed into Stage 5. A model that says 96% confident but only agrees with itself 66% of the time gets penalised.`,
-    tech:`<span class="tier t1">Tier 1 — NVIDIA NIM</span> <span class="chip chip-amber">temperature=0.3</span> <span class="chip chip-teal">3 independent calls</span>`,
-    example:`<div class="code-block">Sample 0: CONFIRMED  confidence=0.96
-Sample 1: CONFIRMED  confidence=0.96
-Sample 2: CONFIRMED  confidence=0.96
-<span class="cm">→ majority=CONFIRMED | agreement_rate=1.000</span>
-<span class="cm">→ Full consensus: no confidence penalty</span></div>`},
+    output:'Option 1: 3 independent samples. Option 2: Debate transcript (Prosecutor, Defender, Judge). Both output an <code>agreement_rate</code>.',
+    mechanics:`<strong>Option 1 (Self-Consistency):</strong> The prompt is sent 3 times at <strong>temperature=0.3</strong> to surface uncertainty. <code>agreement_rate = count(majority) / 3</code>.<br><br><strong>Option 2 (PDJ Debate):</strong> An adversarial debate where a Prosecutor argues for anomaly confirmation, a Defender argues against it, and a deterministic Judge (temperature=0.0) synthesizes both arguments to issue a final verdict. Both methods output an agreement_rate that is fed into Step 5 as a ground truth signal.`,
+    tech:`<span class="tier t1">Tier 1 — NVIDIA NIM</span> <span class="chip chip-amber">Opt 1: temp=0.3</span> <span class="chip chip-teal">Opt 2: temp=0.4 & 0.0</span>`,
+    example:`<div class="code-block"><span class="cm"># Option 1 (Self-Consistency)</span>
+Sample 0,1,2: CONFIRMED
+<span class="cm">→ majority=CONFIRMED | agreement_rate=1.0</span>
+
+<span class="cm"># Option 2 (PDJ Debate)</span>
+Prosecutor: <span class="str">"The missing mapping proves a flaw."</span>
+Defender:   <span class="str">"Wait, SOX 4.3.1 exempts this."</span>
+Judge:      <span class="str">"Defender is correct. AMBIGUOUS."</span>
+<span class="cm">→ agreement_rate=0.667</span></div>`},
 
   j5:{ title:'Critique-Calibration', stage:'Stage B: AI Judge',
-    input:'Hypothesis + blind Q&A answers + agreement_rate (number only, not individual verdicts). <strong>Individual sample votes are withheld.</strong>',
+    input:'Hypothesis + blind Q&A answers + agreement_rate. <strong>Individual votes / debate transcripts are withheld.</strong>',
     output:'<code>CalibratedConfidence</code>: agreement_rate, critique_adjustment, final_calibrated_confidence, justification.',
-    mechanics:`The calibrator\'s role is to ask: <em>"Is the initial confidence too high given precedent gaps or evidence quality?"</em> It receives only the <em>rate</em> (e.g., 0.667) — not the individual sample verdicts — preventing anchoring. It adjusts confidence up or down based on: whether blind answers contradict the hypothesis, whether initial confidence is inflated given precedent ambiguity, and whether the agreement rate reflects genuine uncertainty. Pydantic validates that <code>|final - (rate + adjustment)| ≤ 0.15</code>.`,
+    mechanics:`The calibrator\'s role is to ask: <em>"Is the initial confidence too high given precedent gaps or evidence quality?"</em> It receives only the <em>rate</em> (e.g., 0.667) — not the individual sample verdicts or the PDJ debate transcript — preventing anchoring. It adjusts confidence up or down based on: whether blind answers contradict the hypothesis, whether initial confidence is inflated given precedent ambiguity, and whether the agreement rate reflects genuine uncertainty. Pydantic validates that <code>|final - (rate + adjustment)| ≤ 0.15</code>.`,
     tech:`<span class="tier t1">Tier 1 — NVIDIA NIM</span> <span class="chip chip-violet">Pydantic arithmetic validation</span> <span class="chip chip-rose">Self-correction prompt on failure</span>`,
     example:`<div class="code-block">agreement_rate       = <span class="fn">1.000</span>
 critique_adjustment  = <span class="fn">+0.000</span>  <span class="cm"># no penalty, all 3 agreed</span>
@@ -793,7 +797,7 @@ justification: <span class="str">"All blind Q&A confirms the hypothesis. \
   j6:{ title:'Trust-or-Escalate Gate', stage:'Stage B: AI Judge',
     input:'<code>final_calibrated_confidence</code> + dynamically computed <code>λ</code> threshold.',
     output:'<code>TrustDecision</code>: outcome (CONFIRMED/AMBIGUOUS/RESOLUTION_FAILED), needs_crosscheck, reason.',
-    mechanics:`<strong>λ is dynamically adjusted per packet</strong>: base 0.75, +0.05 if a human precedent exists, +0.03 if math ambiguity was detected. Three zones: <code>conf ≥ λ_high</code> → CONFIRMED (machine trusted). <code>λ_low ≤ conf < λ_high</code> → AMBIGUOUS → triggers a Tier 2 Groq cross-check. <code>conf < λ_low</code> → RESOLUTION_FAILED → human review. If Tier 2 disagrees with Tier 1, a Tier 3 (Claude) tiebreaker is called.`,
+    mechanics:`<strong>λ is dynamically read at runtime</strong>: base value is persisted in <code>.env</code> and empirically recalibrated from genuine human reviews. Three zones: <code>conf ≥ λ_high</code> → CONFIRMED (machine trusted). <code>λ_low ≤ conf < λ_high</code> → AMBIGUOUS → triggers a Tier 2 Groq cross-check. <code>conf < λ_low</code> → RESOLUTION_FAILED → human review. If Tier 2 disagrees with Tier 1, a Tier 3 (Claude) tiebreaker is called.`,
     tech:`<span class="tier t1">Tier 1 — NVIDIA NIM</span> <span class="tier t2">Tier 2 — Groq (LLaMA 3.3 70B)</span> <span class="tier t3">Tier 3 — Claude 3.5 Sonnet</span>`,
     example:`<div class="code-block">final_confidence = <span class="fn">0.960</span>
 λ_high = <span class="fn">0.80</span>  <span class="cm">(0.75 base + 0.05 precedent)</span>
@@ -832,10 +836,10 @@ would charge them $12.00 — a direct \
 logical contradiction."</span>
 <span class="cm"># → Alex's correction is BLOCKED ⛔</span></div>`},
 
-  m3:{ title:'Calibration Curve', stage:'Precedent Memory & Dashboard',
+  m3:{ title:'Calibration Curve & Metrics', stage:'Precedent Memory & Dashboard',
     input:'<code>accuracy_log.csv</code> rows: timestamp, calibrated_confidence, reflection_outcome, human_agreement_flag.',
-    output:'Interactive reliability diagram (calibration curve) with ECE metric.',
-    mechanics:`Predictions are binned into 10 equal-width deciles (50–60%, 60–70%…). For each bin, the mean stated confidence and mean observed human agreement rate are computed. <strong>ECE (Expected Calibration Error)</strong> = Σ (n_bin/N) × |mean_confidence - mean_agreement|. A well-calibrated system has ECE < 0.05. The curve proves that Stage B\'s Critique-Calibration step keeps the AI honest.`,
+    output:'Interactive reliability diagram (calibration curve), ECE metric, and Tier 2 cross-check rates.',
+    mechanics:`Predictions are binned into 10 equal-width deciles (50–60%, 60–70%…). For each bin, the mean stated confidence and mean observed human agreement rate are computed. <strong>ECE (Expected Calibration Error)</strong> = Σ (n_bin/N) × |mean_confidence - mean_agreement|. A well-calibrated system has ECE < 0.05. The dashboard also features comprehensive KPIs including Tier 2 escalation rates to monitor cross-validation costs.`,
     tech:'<span class="chip chip-teal">pandas</span> <span class="chip chip-violet">Plotly</span> <span class="chip chip-amber">Streamlit</span>',
     example:`<div class="code-block"><span class="cm"># ECE formula:</span>
 ECE = Σ (n_b / N) × |acc_b − conf_b|
@@ -846,7 +850,7 @@ ECE = Σ (n_b / N) × |acc_b − conf_b|
   m4:{ title:'λ Threshold Simulator', stage:'Precedent Memory & Dashboard',
     input:'Historical accuracy log + slider value λ ∈ [0.50, 1.00].',
     output:'Three live metrics: Automation Rate, Risk Leakage, Analyst Hours Saved.',
-    mechanics:`<strong>Automation Rate</strong> = count(conf ≥ λ) / total. <strong>Risk Leakage</strong> = 1 - mean(human_agreement_flag) among auto-approved rows — the actual fraction of wrong verdicts that would slip through. <strong>Hours Saved</strong> = auto_n × 5min / 60. The full Pareto frontier is swept across all λ values to render a risk–automation trade-off chart. Clicking "Lock In" writes the new value to <code>.env</code> via <code>python-dotenv set_key()</code> — immediately rewiring Stage B\'s routing logic.`,
+    mechanics:`<strong>Automation Rate</strong> = count(conf ≥ λ) / total. <strong>Risk Leakage</strong> = 1 - mean(human_agreement_flag) among auto-approved rows — the actual fraction of wrong verdicts that would slip through. <strong>Hours Saved</strong> = auto_n × 5min / 60. The full Pareto frontier is swept across all λ values to render a risk–automation trade-off chart. The empirical <strong>CalibrationRecalculator</strong> continuously computes a new λ based on the 10th percentile of human-approved confidences, writing it to both <code>os.environ</code> and the <code>.env</code> file via <code>python-dotenv set_key()</code> so the dashboard slider accurately reflects the live server state across restarts.`,
     tech:'<span class="chip chip-amber">python-dotenv set_key()</span> <span class="chip chip-teal">Streamlit slider</span> <span class="chip chip-violet">Plotly Pareto chart</span>',
     example:`<div class="code-block">λ = <span class="fn">0.82</span>
 <span class="cm">→ Automation Rate : 62% of anomalies auto-approved</span>
@@ -888,10 +892,10 @@ is_active  = STATUS_MAP.get(account_status_code, <span class="fn">True</span>)
 <span class="cm"># Simulation result for 'D':</span>
 Simulated: <span class="fn">False</span>  ← Expected: <span class="fn">False</span>  ✅ MATCH</div>`},
 
-  u4:{ title:'Resolution & Self-Healing Override', stage:'Human UI (Streamlit)',
-    input:'Reviewer action: Confirm AI Verdict or Override/Correct.',
-    output:'PrecedentRecord saved to FAISS memory. Packet removed from review queue.',
-    mechanics:`<strong>Confirm</strong>: saves a PrecedentRecord with "reviewer agrees with AI verdict" and removes the packet. <strong>Override</strong>: the reviewer types their correction text → "Check for Conflicts" is clicked → the FAISS conflict detector runs → if <code>has_conflict=True</code>, an ⛔ warning shows with a Force Override checkbox requiring explicit acknowledgment. On save, <code>PrecedentMemory.save_precedent()</code> embeds the correction into FAISS and persists both the index and JSON manifest to disk.`,
+  u4:{ title:'Resolution & Factual Override', stage:'Human UI (Streamlit)',
+    input:'Reviewer action: Confirm AI Verdict or Override/Correct (using factual Q&A evidence).',
+    output:'PrecedentRecord saved to FAISS memory. Packet removed from review queue + λ recalibrated.',
+    mechanics:`<strong>Confirm</strong>: saves a PrecedentRecord with "reviewer agrees with AI verdict". <strong>Override</strong>: Reviewers are provided with factual override texts based on the Q&A evidence (e.g., verifying <code>ACCT_STAT_CD = 'A'</code>) rather than blindly accepting the AI's hypothesis. When the reviewer types their correction text → "Check for Conflicts" is clicked → FAISS conflict detector runs. On save, <code>PrecedentMemory.save_precedent()</code> embeds the correction into FAISS, persists the index, and triggers <code>_maybe_recalibrate_lambda()</code> to adjust the global λ threshold dynamically based on accumulated human feedback.`,
     tech:`<span class="chip chip-green">PrecedentMemory.save_precedent()</span> <span class="chip chip-rose">check_for_conflict()</span> <span class="chip chip-teal">FAISS persist</span>`,
     example:`<div class="code-block"><span class="cm"># Fedi confirms the AI verdict:</span>
 record = PrecedentRecord(

@@ -759,7 +759,7 @@ def main() -> None:
         st.metric("Expected Calibration Error (ECE)", f"{ece:.4f}", delta=ece_status,
                   delta_color="normal" if ece < 0.05 else "inverse")
     with ec2:
-        tier2_pct = (df["tiers_used"] == 2).mean() if "tiers_used" in df.columns else 0
+        tier2_pct = (df["crosschecks"] >= 1).mean() if "crosschecks" in df.columns else 0
         st.metric("Tier 2 Cross-check Rate", f"{tier2_pct:.1%}",
                   delta="of cases escalated to Groq")
     with ec3:
